@@ -38,20 +38,17 @@ export default function DrawingCanvas({
   const [isResizing, setIsResizing] = useState(false);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
 
-  // 1つ戻る（Undo）用履歴スタック
   const [history, setHistory] = useState<ImageData[]>([]);
 
-  // 履歴に現在の状態を保存
   const pushHistory = (ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => {
     try {
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      setHistory((prev) => [...prev.slice(-15), data]); // 最大15件
+      setHistory((prev) => [...prev.slice(-15), data]);
     } catch (e) {
       console.warn('History push error:', e);
     }
   };
 
-  // 1つ戻る（Undo）
   const handleUndo = () => {
     if (!context || !canvasRef.current || history.length === 0) return;
     setActiveStamp(null);
@@ -63,7 +60,7 @@ export default function DrawingCanvas({
     }
   };
 
-  // キャンバス初期化ヘルパー
+  // 縦横比を完全に維持してキャンバスを初期化
   const initCanvasWithImage = (imgSrc: string | null) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -80,22 +77,26 @@ export default function DrawingCanvas({
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        const targetWidth = container.clientWidth;
-        const aspect = img.height / img.width;
-        const targetHeight = Math.max(220, Math.min(targetWidth * aspect, window.innerHeight * 0.65));
+        const maxWidth = container.clientWidth || 600;
+        const maxHeight = window.innerHeight * 0.65;
+
+        // 縦横比（アスペクト比）を厳密に計算
+        const scale = Math.min(maxWidth / img.width, maxHeight / img.height, 1);
+        const targetWidth = Math.round(img.width * scale);
+        const targetHeight = Math.round(img.height * scale);
 
         canvas.width = targetWidth;
         canvas.height = targetHeight;
 
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, targetWidth, targetHeight);
         ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
         setContext(ctx);
         setHistory([]);
       };
       img.src = imgSrc;
     } else {
-      canvas.width = container.clientWidth;
+      canvas.width = container.clientWidth || 500;
       canvas.height = 340;
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -108,7 +109,6 @@ export default function DrawingCanvas({
     initCanvasWithImage(initialImage || null);
   }, [initialImage]);
 
-  // 画像ファイル読み込み（キャンバス内から直接選択）
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -130,7 +130,7 @@ export default function DrawingCanvas({
     };
   };
 
-  // --- スタンプ描画（正規化＋外膨らみベジェ曲線） ---
+  // 外膨らみ保証型 雲マーク・スタンプ描画
   const renderStamp = (ctx: CanvasRenderingContext2D, stamp: ActiveStamp) => {
     ctx.save();
     ctx.strokeStyle = stamp.color;
@@ -138,7 +138,6 @@ export default function DrawingCanvas({
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // どの方向にドラッグしても左上基準・正の寸法に正規化
     const left = Math.min(stamp.x, stamp.x + stamp.width);
     const top = Math.min(stamp.y, stamp.y + stamp.height);
     const width = Math.max(10, Math.abs(stamp.width));
@@ -146,7 +145,6 @@ export default function DrawingCanvas({
 
     switch (stamp.type) {
       case 'cloud': {
-        // ベジェ曲線による外向き膨らみ保証型 雲マーク
         ctx.beginPath();
         const step = 26;
         const nx = Math.max(1, Math.round(width / step));
@@ -155,34 +153,27 @@ export default function DrawingCanvas({
         const stepY = height / ny;
         const bulge = Math.min(step * 0.45, 14);
 
-        // 始点（左上）
         ctx.moveTo(left, top);
-
-        // 上辺（左 -> 右）
         for (let i = 0; i < nx; i++) {
           const x1 = left + i * stepX;
           const x2 = left + (i + 1) * stepX;
           ctx.quadraticCurveTo((x1 + x2) / 2, top - bulge, x2, top);
         }
-        // 右辺（上 -> 下）
         for (let i = 0; i < ny; i++) {
           const y1 = top + i * stepY;
           const y2 = top + (i + 1) * stepY;
           ctx.quadraticCurveTo(left + width + bulge, (y1 + y2) / 2, left + width, y2);
         }
-        // 下辺（右 -> 左）
         for (let i = 0; i < nx; i++) {
           const x1 = left + width - i * stepX;
           const x2 = left + width - (i + 1) * stepX;
           ctx.quadraticCurveTo((x1 + x2) / 2, top + height + bulge, x2, top + height);
         }
-        // 左辺（下 -> 上）
         for (let i = 0; i < ny; i++) {
           const y1 = top + height - i * stepY;
           const y2 = top + height - (i + 1) * stepY;
           ctx.quadraticCurveTo(left - bulge, (y1 + y2) / 2, left, y2);
         }
-
         ctx.closePath();
         ctx.stroke();
         break;
@@ -259,11 +250,13 @@ export default function DrawingCanvas({
     ctx.restore();
   };
 
+  // スタンプ確定処理（★確定後は自動的にペンモードに戻り、誤爆を防ぐ）
   const commitStamp = () => {
     if (!context || !canvasRef.current || !activeStamp) return;
     pushHistory(context, canvasRef.current);
     renderStamp(context, activeStamp);
     setActiveStamp(null);
+    setMode('pen'); // 自動復帰
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -280,6 +273,7 @@ export default function DrawingCanvas({
       setIsDrawing(true);
       e.currentTarget.setPointerCapture(e.pointerId);
     } else {
+      // すでにスタンプ配置中ならまずそれを確定
       if (activeStamp) commitStamp();
       setActiveStamp({
         type: selectedStamp,
@@ -321,6 +315,7 @@ export default function DrawingCanvas({
       setDragStart(null);
       e.currentTarget.releasePointerCapture(e.pointerId);
 
+      // タップのみ（微小ドラッグ）の場合はデフォルトサイズを設定
       if (activeStamp && Math.abs(activeStamp.width) < 15 && Math.abs(activeStamp.height) < 15) {
         setActiveStamp({
           ...activeStamp,
@@ -340,7 +335,6 @@ export default function DrawingCanvas({
 
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-      {/* ツールバー */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
         <div className="flex items-center gap-1">
           <button
@@ -365,7 +359,6 @@ export default function DrawingCanvas({
             🏷️ スタンプ
           </button>
 
-          {/* ↩ 1つ戻るボタン */}
           <button
             type="button"
             onClick={handleUndo}
@@ -377,9 +370,7 @@ export default function DrawingCanvas({
           </button>
         </div>
 
-        {/* 画像読み込み & カラーパレット */}
         <div className="flex items-center gap-2">
-          {/* キャンバス内 画像読み込みボタン */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -419,10 +410,9 @@ export default function DrawingCanvas({
         </div>
       </div>
 
-      {/* スタンプ選択サブバー */}
       {mode === 'stamp' && (
         <div className="flex flex-wrap items-center gap-1 rounded bg-slate-50 p-1.5">
-          <span className="text-[11px] font-semibold text-slate-400 px-1">図面・記号:</span>
+          <span className="text-[11px] font-semibold text-slate-400 px-1">スタンプ選択:</span>
           {[
             { id: 'cloud', label: '☁️ 雲マーク' },
             { id: 'hatch', label: '▦ 斜線' },
@@ -449,25 +439,26 @@ export default function DrawingCanvas({
         </div>
       )}
 
-      {/* キャンバス */}
-      <div className="relative w-full overflow-hidden rounded border border-slate-200 bg-white touch-none">
+      {/* キャンバス表示領域（縦横比を崩さず中央配置） */}
+      <div className="relative flex justify-center w-full overflow-hidden rounded border border-slate-200 bg-slate-50 touch-none">
         <canvas
           ref={canvasRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className="w-full cursor-crosshair touch-none"
+          className="cursor-crosshair touch-none shadow-sm"
+          style={{ maxWidth: '100%', height: 'auto' }}
         />
 
         {activeStamp && (
           <div
             className="pointer-events-none absolute border-2 border-dashed border-indigo-500 bg-indigo-50/20"
             style={{
-              left: `${Math.min(activeStamp.x, activeStamp.x + activeStamp.width) / (canvasRef.current?.width || 1) * 100}%`,
-              top: `${Math.min(activeStamp.y, activeStamp.y + activeStamp.height) / (canvasRef.current?.height || 1) * 100}%`,
-              width: `${Math.abs(activeStamp.width) / (canvasRef.current?.width || 1) * 100}%`,
-              height: `${Math.abs(activeStamp.height) / (canvasRef.current?.height || 1) * 100}%`,
+              left: `${(Math.min(activeStamp.x, activeStamp.x + activeStamp.width) / (canvasRef.current?.width || 1)) * 100}%`,
+              top: `${(Math.min(activeStamp.y, activeStamp.y + activeStamp.height) / (canvasRef.current?.height || 1)) * 100}%`,
+              width: `${(Math.abs(activeStamp.width) / (canvasRef.current?.width || 1)) * 100}%`,
+              height: `${(Math.abs(activeStamp.height) / (canvasRef.current?.height || 1)) * 100}%`,
             }}
           >
             <span className="absolute -top-5 left-0 rounded bg-indigo-600 px-1 py-0.2 text-[9px] text-white">
@@ -477,16 +468,15 @@ export default function DrawingCanvas({
         )}
       </div>
 
-      {/* フッター操作部 */}
       <div className="flex items-center justify-between pt-1">
         <div>
           {activeStamp && (
             <button
               type="button"
               onClick={commitStamp}
-              className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700"
+              className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 shadow-sm"
             >
-              ✓ スタンプを確定
+              ✓ スタンプを確定（ペンに戻る）
             </button>
           )}
         </div>
