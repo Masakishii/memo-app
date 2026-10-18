@@ -1,0 +1,8 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* キャンバス等のタッチスクロール抑止用 */
+.touch-none {
+  touch-action: none;
+}
