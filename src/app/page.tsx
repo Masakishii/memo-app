@@ -7,42 +7,10 @@ import DrawingCanvas from '@/components/DrawingCanvas';
 export default function Home() {
   const [notes, setNotes] = useState<any[]>([]);
   const [text, setText] = useState('');
-  const [isLocked, setIsLocked] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showCanvas, setShowCanvas] = useState(false);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-
-  // 初回読み込み時に過去のロック解除履歴を確認
-  useEffect(() => {
-    if (typeof window !== 'undefined' && localStorage.getItem('memo_unlocked') === 'true') {
-      setIsLocked(false);
-    }
-    fetchNotes();
-  }, []);
-
-  // 1. パスコード認証処理（'1234' を確実に許可）
-  const handleUnlock = () => {
-    const input = window.prompt('パスコードを入力してください');
-    if (input === null) return;
-
-    const trimmedInput = input.trim();
-    const envPasscode = (process.env.NEXT_PUBLIC_APP_PASSCODE || '').trim();
-
-    // 1234 または 環境変数のパスコードと一致すれば解除
-    if (trimmedInput === '1234' || (envPasscode && trimmedInput === envPasscode)) {
-      setIsLocked(false);
-      localStorage.setItem('memo_unlocked', 'true');
-      alert('ロックを解除しました');
-    } else {
-      alert('パスコードが違います');
-    }
-  };
-
-  const handleLockAgain = () => {
-    setIsLocked(true);
-    localStorage.removeItem('memo_unlocked');
-  };
 
   // メモ一覧の取得
   const fetchNotes = async () => {
@@ -57,26 +25,23 @@ export default function Home() {
     }
   };
 
+  useEffect(() => {
+    fetchNotes();
+  }, []);
+
   // メモの送信
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (isLocked) {
-      alert('ロックを解除してください');
-      return;
-    }
     if (!text.trim() && !capturedImage) return;
 
     setIsSubmitting(true);
     try {
-      const currentPasscode = process.env.NEXT_PUBLIC_APP_PASSCODE || '1234';
-
       const res = await fetch('/api/notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           content: text,
           image: capturedImage,
-          passcode: currentPasscode,
         }),
       });
 
@@ -97,15 +62,10 @@ export default function Home() {
 
   // メモの削除
   const handleDelete = async (id: number) => {
-    if (isLocked) {
-      alert('ロックを解除してください');
-      return;
-    }
     if (!window.confirm('このメモを削除しますか？')) return;
 
-    const currentPasscode = process.env.NEXT_PUBLIC_APP_PASSCODE || '1234';
     try {
-      const res = await fetch(`/api/notes?id=${id}&passcode=${currentPasscode}`, {
+      const res = await fetch(`/api/notes?id=${id}`, {
         method: 'DELETE',
       });
       if (res.ok) {
@@ -128,18 +88,6 @@ export default function Home() {
             {notes.length}件
           </span>
         </div>
-        
-        <button
-          onClick={() => isLocked ? handleUnlock() : handleLockAgain()}
-          className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold shadow-sm transition ${
-            isLocked 
-              ? 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200' 
-              : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-          }`}
-        >
-          <span>{isLocked ? '🔒' : '🔓'}</span>
-          <span>{isLocked ? 'ロック' : '解除済'}</span>
-        </button>
       </header>
 
       <div className="p-4 flex flex-col gap-4">
@@ -147,9 +95,8 @@ export default function Home() {
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={isLocked ? "🔒 右上のボタンからロックを解除してください" : "メモを入力..."}
-            disabled={isLocked}
-            className="min-h-[80px] w-full resize-none rounded-lg bg-slate-50 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 disabled:bg-slate-100"
+            placeholder="メモを入力..."
+            className="min-h-[80px] w-full resize-none rounded-lg bg-slate-50 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
 
           {capturedImage && (
@@ -188,9 +135,8 @@ export default function Home() {
               />
               <button
                 type="button"
-                disabled={isLocked}
                 onClick={() => setShowCanvas(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
               >
                 🎨 手書き/スタンプ
               </button>
@@ -199,8 +145,8 @@ export default function Home() {
 
           <button
             type="submit"
-            disabled={isLocked || isSubmitting || (!text.trim() && !capturedImage)}
-            className="mt-1 w-full rounded-lg bg-indigo-600 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-40 disabled:hover:bg-indigo-600"
+            disabled={isSubmitting || (!text.trim() && !capturedImage)}
+            className="mt-1 w-full rounded-lg bg-indigo-600 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-40"
           >
             {isSubmitting ? '送信中...' : '送信する'}
           </button>
