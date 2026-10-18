@@ -3,12 +3,14 @@
 import React, { useState, useEffect } from 'react';
 import AudioRecorder from '@/components/AudioRecorder';
 import DrawingCanvas from '@/components/DrawingCanvas';
+import SimpleTable from '@/components/SimpleTable';
 
 export default function Home() {
   const [notes, setNotes] = useState<any[]>([]);
   const [text, setText] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showCanvas, setShowCanvas] = useState(false);
+  const [showTable, setShowTable] = useState(false);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
 
@@ -116,6 +118,7 @@ export default function Home() {
             </div>
           )}
 
+          {/* 描画 / 表エディタ / ツールバー の表示切替 */}
           {showCanvas ? (
             <DrawingCanvas
               onSave={(img) => {
@@ -123,6 +126,14 @@ export default function Home() {
                 setShowCanvas(false);
               }}
               onCancel={() => setShowCanvas(false)}
+            />
+          ) : showTable ? (
+            <SimpleTable
+              onSave={(img) => {
+                setCapturedImage(img);
+                setShowTable(false);
+              }}
+              onCancel={() => setShowTable(false)}
             />
           ) : (
             <div className="flex flex-wrap gap-2">
@@ -139,6 +150,13 @@ export default function Home() {
                 className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
               >
                 🎨 手書き/スタンプ
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTable(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+              >
+                📊 表作成
               </button>
             </div>
           )}
