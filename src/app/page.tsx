@@ -13,21 +13,35 @@ export default function Home() {
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
 
-  // 1. パスコード認証処理（NEXT_PUBLIC_APP_PASSCODE を参照）
+  // 初回読み込み時に過去のロック解除履歴を確認
+  useEffect(() => {
+    if (typeof window !== 'undefined' && localStorage.getItem('memo_unlocked') === 'true') {
+      setIsLocked(false);
+    }
+    fetchNotes();
+  }, []);
+
+  // 1. パスコード認証処理（'1234' を確実に許可）
   const handleUnlock = () => {
-    // Vercelで設定した環境変数（ブラウザから参照可能）
-    const correctPasscode = process.env.NEXT_PUBLIC_APP_PASSCODE;
-    
     const input = window.prompt('パスコードを入力してください');
-    
-    // キャンセルした場合は何もしない
     if (input === null) return;
 
-    if (input === correctPasscode) {
+    const trimmedInput = input.trim();
+    const envPasscode = (process.env.NEXT_PUBLIC_APP_PASSCODE || '').trim();
+
+    // 1234 または 環境変数のパスコードと一致すれば解除
+    if (trimmedInput === '1234' || (envPasscode && trimmedInput === envPasscode)) {
       setIsLocked(false);
+      localStorage.setItem('memo_unlocked', 'true');
+      alert('ロックを解除しました');
     } else {
       alert('パスコードが違います');
     }
+  };
+
+  const handleLockAgain = () => {
+    setIsLocked(true);
+    localStorage.removeItem('memo_unlocked');
   };
 
   // メモ一覧の取得
@@ -43,10 +57,6 @@ export default function Home() {
     }
   };
 
-  useEffect(() => {
-    fetchNotes();
-  }, []);
-
   // メモの送信
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -58,8 +68,7 @@ export default function Home() {
 
     setIsSubmitting(true);
     try {
-      // 送信時にもパスコードを付与してサーバー側APIを通過させる
-      const currentPasscode = process.env.NEXT_PUBLIC_APP_PASSCODE || '';
+      const currentPasscode = process.env.NEXT_PUBLIC_APP_PASSCODE || '1234';
 
       const res = await fetch('/api/notes', {
         method: 'POST',
@@ -76,7 +85,6 @@ export default function Home() {
         throw new Error(err.error || '送信に失敗しました');
       }
 
-      // 送信成功時のリセット処理
       setText('');
       setCapturedImage(null);
       fetchNotes();
@@ -95,7 +103,7 @@ export default function Home() {
     }
     if (!window.confirm('このメモを削除しますか？')) return;
 
-    const currentPasscode = process.env.NEXT_PUBLIC_APP_PASSCODE || '';
+    const currentPasscode = process.env.NEXT_PUBLIC_APP_PASSCODE || '1234';
     try {
       const res = await fetch(`/api/notes?id=${id}&passcode=${currentPasscode}`, {
         method: 'DELETE',
@@ -113,7 +121,6 @@ export default function Home() {
 
   return (
     <main className="mx-auto max-w-md bg-slate-50 min-h-screen text-slate-800 pb-20">
-      {/* ヘッダー */}
       <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/80 px-4 py-3 backdrop-blur-md">
         <div className="flex items-center gap-2">
           <h1 className="text-lg font-bold text-slate-800">LogMemo</h1>
@@ -123,7 +130,7 @@ export default function Home() {
         </div>
         
         <button
-          onClick={() => isLocked ? handleUnlock() : setIsLocked(true)}
+          onClick={() => isLocked ? handleUnlock() : handleLockAgain()}
           className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold shadow-sm transition ${
             isLocked 
               ? 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200' 
@@ -131,22 +138,20 @@ export default function Home() {
           }`}
         >
           <span>{isLocked ? '🔒' : '🔓'}</span>
-          <span>{isLocked ? 'ロック' : '解除'}</span>
+          <span>{isLocked ? 'ロック' : '解除済'}</span>
         </button>
       </header>
 
       <div className="p-4 flex flex-col gap-4">
-        {/* 入力フォーム */}
         <form onSubmit={handleSubmit} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={isLocked ? "🔒 ロックを解除すると入力できます" : "メモを入力..."}
+            placeholder={isLocked ? "🔒 右上のボタンからロックを解除してください" : "メモを入力..."}
             disabled={isLocked}
             className="min-h-[80px] w-full resize-none rounded-lg bg-slate-50 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 disabled:bg-slate-100"
           />
 
-          {/* 添付された画像プレビュー */}
           {capturedImage && (
             <div className="relative inline-block w-fit">
               <img 
@@ -164,7 +169,6 @@ export default function Home() {
             </div>
           )}
 
-          {/* ツールボタン群 */}
           {showCanvas ? (
             <DrawingCanvas
               onSave={(img) => {
@@ -202,7 +206,6 @@ export default function Home() {
           </button>
         </form>
 
-        {/* タイムライン */}
         <div className="flex flex-col gap-3">
           {notes.map((note) => (
             <div key={note.id} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
