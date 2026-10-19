@@ -5,27 +5,21 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 export interface AnalysisResult {
   mode: 'expense' | 'construction' | 'schedule' | 'general';
   category: string;
+  tags: string[]; // 複数タグの配列
+  purpose: string; // メモの趣旨
   summary: string;
   todos: string[];
-  // メールドラフト
-  email_draft?: {
-    subject: string;
-    body: string;
-  };
-  // 経費モード用
   expense?: {
     date: string;
     store: string;
     amount: number;
     tax: number;
   };
-  // 現場監督モード用
   construction?: {
     equipment: string[];
     safety_check: string;
     next_step: string;
   };
-  // カレンダー連携用
   schedule?: {
     title: string;
     date: string;
@@ -36,7 +30,10 @@ export async function analyzeMemo(
   content?: string,
   base64Image?: string | null
 ): Promise<AnalysisResult | null> {
-  if (!process.env.GEMINI_API_KEY) return null;
+  if (!process.env.GEMINI_API_KEY) {
+    console.warn('GEMINI_API_KEY が設定されていません');
+    return null;
+  }
 
   try {
     const contents: any[] = [];
@@ -57,20 +54,19 @@ export async function analyzeMemo(
 
 【解析・抽出ルール】
 1. mode: expense(領収書/金額), construction(現場/図面/資材), schedule(予定/日時), general(一般)
-2. todos: ユーザーがやるべきこと、確認事項、手配が必要なものを具体的に箇条書きで抽出してください（なければ空配列）。
-3. email_draft: メモの内容をそのまま報告・連絡・相談できるビジネスメールの下書き（件名と丁寧な本文）。該当内容が薄い場合でも簡易的な共有文面を作成すること。
-4. schedule: 日時や予定があれば title と date (YYYYMMDD形式)。
+2. purpose: このメモの「趣旨・一番伝えたいこと」を1〜2文で簡潔に記載してください。
+3. tags: Discordでの後日検索用に、内容に関連するキーワードタグを3〜6個抽出してください（例: 現場名, 機材名, 作業種別, 取引先名, 重要度など。記号は付けず単語のみ）。
+4. todos: ユーザーがやるべきこと、確認事項、手配が必要なものを具体的に箇条書きで抽出してください（なければ空配列）。
+5. schedule: 日時や予定があれば title と date (YYYYMMDD形式)。
 
 【JSON出力フォーマット（これ以外のテキストは出力しないこと）】
 {
   "mode": "expense | construction | schedule | general",
-  "category": "分類名",
-  "summary": "内容の要約、または画像内の文字起こし",
+  "category": "主要分類名（例: 配管工事, 交通費, 定例会など）",
+  "tags": ["現場A", "50A配管", "資材発注", "要確認"],
+  "purpose": "メモの趣旨や一番重要なポイント",
+  "summary": "内容の全体要約、または画像内の文字起こし",
   "todos": ["タスク1", "タスク2"],
-  "email_draft": {
-    "subject": "【共有】本日の状況および今後の対応について",
-    "body": "お疲れ様です。標記の件につきまして、以下の通りご報告いたします..."
-  },
   "expense": { "date": "", "store": "", "amount": 0, "tax": 0 },
   "construction": { "equipment": [], "safety_check": "", "next_step": "" },
   "schedule": { "title": "", "date": "20261025" }
@@ -85,7 +81,7 @@ export async function analyzeMemo(
     }
 
     const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.8-flash',
       contents,
     });
 

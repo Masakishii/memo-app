@@ -3,12 +3,14 @@ import { supabase } from '@/lib/supabase';
 import { sendToDiscord, sendAiAnalysisToDiscord } from '@/lib/discord';
 import { analyzeMemo } from '@/lib/gemini';
 
+// メモ一覧の取得（最大20件）
 export async function GET() {
   try {
     const { data, error } = await supabase
       .from('notes')
       .select('*')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .limit(20);
 
     if (error) throw error;
     return NextResponse.json(data);
@@ -17,6 +19,7 @@ export async function GET() {
   }
 }
 
+// メモの保存 ＆ 20件超過分の自動削除 ＆ Discord送信 ＆ AI解析
 export async function POST(req: Request) {
   try {
     const { content, image, csvData } = await req.json();
@@ -42,7 +45,22 @@ export async function POST(req: Request) {
 
     if (error) throw error;
 
-    // 3. Gemini 解析と Discord 送信を確実に完了するまで待機（強制終了を防止）
+    // 3. 20件を超えた古いメモを Supabase から削除
+    try {
+      const { data: allNotes } = await supabase
+        .from('notes')
+        .select('id')
+        .order('created_at', { ascending: false });
+
+      if (allNotes && allNotes.length > 20) {
+        const idsToDelete = allNotes.slice(20).map((n) => n.id);
+        await supabase.from('notes').delete().in('id', idsToDelete);
+      }
+    } catch (cleanupErr) {
+      console.error('古いメモの削除処理エラー:', cleanupErr);
+    }
+
+    // 4. Gemini 解析と Discord 送信（完了まで待機）
     try {
       const aiContent = csvData 
         ? `${content || ''}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvData}` 
@@ -62,6 +80,7 @@ export async function POST(req: Request) {
   }
 }
 
+// 手動での個別メモ削除
 export async function DELETE(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
