@@ -3,7 +3,6 @@ import { supabase } from '@/lib/supabase';
 import { sendToDiscord, sendAiAnalysisToDiscord } from '@/lib/discord';
 import { analyzeMemo } from '@/lib/gemini';
 
-// メモ一覧の取得
 export async function GET() {
   try {
     const { data, error } = await supabase
@@ -18,15 +17,15 @@ export async function GET() {
   }
 }
 
-// メモの保存 ＆ Discord 送信 ＆ AI解析
 export async function POST(req: Request) {
   try {
-    const { content, image } = await req.json();
+    const { content, image, csvData } = await req.json();
 
-    // 1. 通常の Discord 送信
+    // 1. Discord に画像と CSV の両方を送信
     const discordResult = await sendToDiscord({
       content,
       base64Image: image,
+      csvData,
     });
 
     // 2. Supabase への保存
@@ -34,7 +33,7 @@ export async function POST(req: Request) {
       .from('notes')
       .insert([
         {
-          content: content || '（画像のみ）',
+          content: content || '（画像/表のみ）',
           image_url: discordResult.attachmentUrl || image || null,
           discord_message_id: discordResult.messageId || null,
         },
@@ -43,10 +42,14 @@ export async function POST(req: Request) {
 
     if (error) throw error;
 
-    // 3. バックグラウンドで Gemini 解析を実行し Discord へ投稿
+    // 3. バックグラウンドで Gemini 解析を実行（CSVデータも合わせて解析）
     (async () => {
       try {
-        const analysis = await analyzeMemo(content, image);
+        const aiContent = csvData 
+          ? `${content || ''}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvData}` 
+          : content;
+
+        const analysis = await analyzeMemo(aiContent, image);
         if (analysis) {
           await sendAiAnalysisToDiscord(analysis);
         }
@@ -61,15 +64,12 @@ export async function POST(req: Request) {
   }
 }
 
-// メモの削除
 export async function DELETE(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
 
-    if (!id) {
-      return NextResponse.json({ error: 'ID is required' }, { status: 400 });
-    }
+    if (!id) return NextResponse.json({ error: 'ID is required' }, { status: 400 });
 
     const { error } = await supabase.from('notes').delete().eq('id', id);
     if (error) throw error;
