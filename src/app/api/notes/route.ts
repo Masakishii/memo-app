@@ -21,7 +21,7 @@ export async function POST(req: Request) {
   try {
     const { content, image, csvData } = await req.json();
 
-    // 1. Discord に画像と CSV の両方を送信
+    // 1. 通常の Discord 送信（メモ本体）
     const discordResult = await sendToDiscord({
       content,
       base64Image: image,
@@ -42,21 +42,19 @@ export async function POST(req: Request) {
 
     if (error) throw error;
 
-    // 3. バックグラウンドで Gemini 解析を実行（CSVデータも合わせて解析）
-    (async () => {
-      try {
-        const aiContent = csvData 
-          ? `${content || ''}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvData}` 
-          : content;
+    // 3. Gemini 解析と Discord 送信を確実に完了するまで待機（強制終了を防止）
+    try {
+      const aiContent = csvData 
+        ? `${content || ''}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvData}` 
+        : content;
 
-        const analysis = await analyzeMemo(aiContent, image);
-        if (analysis) {
-          await sendAiAnalysisToDiscord(analysis);
-        }
-      } catch (aiErr) {
-        console.error('バックグラウンド AI 処理エラー:', aiErr);
+      const analysis = await analyzeMemo(aiContent, image);
+      if (analysis) {
+        await sendAiAnalysisToDiscord(analysis);
       }
-    })();
+    } catch (aiErr) {
+      console.error('AI 処理エラー:', aiErr);
+    }
 
     return NextResponse.json(data[0]);
   } catch (error: any) {
