@@ -2,11 +2,13 @@ import { GoogleGenAI } from '@google/genai';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export interface AnalysisResult {
   mode: 'expense' | 'construction' | 'schedule' | 'general';
   category: string;
-  tags: string[]; // 複数タグの配列
-  purpose: string; // メモの趣旨
+  tags: string[];
+  purpose: string;
   summary: string;
   todos: string[];
   expense?: {
@@ -80,10 +82,29 @@ export async function analyzeMemo(
       contents.push({ text: promptText });
     }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents,
-    });
+    // 503 等のサーバー一時過負荷に備え、最大3回まで再試行
+    let response: any = null;
+    let lastError: any = null;
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-3.8-flash',
+          contents,
+        });
+        if (response) break;
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`Gemini API 呼び出し試行 ${attempt}/3 失敗:`, err?.message || err);
+        if (attempt < 3) {
+          await sleep(attempt * 1500); // 1.5秒、3.0秒と間隔を空けて再試行
+        }
+      }
+    }
+
+    if (!response) {
+      throw lastError || new Error('Gemini API のリトライ上限に達しました');
+    }
 
     const cleanJson = (response.text || '').replace(/```json\n?|```/g, '').trim();
     return JSON.parse(cleanJson) as AnalysisResult;
