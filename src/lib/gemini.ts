@@ -3,59 +3,82 @@ import { GoogleGenAI } from '@google/genai';
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 export interface AnalysisResult {
+  mode: 'expense' | 'construction' | 'schedule' | 'general';
   category: string;
-  ocr_text: string;
+  summary: string;
   todos: string[];
-  schedule: string;
-  table_summary: string;
+  // 経費モード用
+  expense?: {
+    date: string;
+    store: string;
+    amount: number;
+    tax: number;
+  };
+  // 現場監督モード用
+  construction?: {
+    equipment: string[];
+    safety_check: string;
+    next_step: string;
+  };
+  // カレンダー連携用
+  schedule?: {
+    title: string;
+    date: string; // YYYYMMDD 形式
+  };
 }
 
 export async function analyzeMemo(
   content?: string,
   base64Image?: string | null
 ): Promise<AnalysisResult | null> {
-  if (!process.env.GEMINI_API_KEY) {
-    console.warn('GEMINI_API_KEY が設定されていません');
-    return null;
-  }
+  if (!process.env.GEMINI_API_KEY) return null;
 
   try {
     const contents: any[] = [];
 
-    // 画像が添付されている場合は inlineData として追加
     if (base64Image) {
       const match = base64Image.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
-      const mimeType = match ? match[1] : 'image/png';
-      const data = match ? match[2] : base64Image;
-
       contents.push({
         inlineData: {
-          mimeType,
-          data,
+          mimeType: match ? match[1] : 'image/png',
+          data: match ? match[2] : base64Image,
         },
       });
     }
 
     const promptText = `
-あなたは建設現場・オフィス・日常のメモを整理する優秀なAIアシスタントです。
-入力されたメモテキスト、および画像（手書きメモ、現場写真、表、図面など）を解析し、以下の項目を抽出してください。
+あなたは建設現場・オフィス・日常の業務をサポートする優秀なAIアシスタントです。
+入力されたテキストや画像（レシート、現場写真、図面、メモなど）を解析し、内容から最も適切な「モード（mode）」を自動判定して、以下のJSONフォーマットで出力してください。
 
-【解析ルール】
-1. category: メモの内容を端的に表す分類（例: 設備工事, 打合せ, 買出, スケジュール, ToDo, その他）
-2. ocr_text: 画像内に文字や数字が含まれている場合、忠実に文字起こししてください（画像がない場合は空文字）
-3. todos: メモや画像から読み取れる「やるべきこと」「確認事項」「作業指示」を箇条書きリストにしてください（該当なしは空配列）
-4. schedule: 日時、期限、現場入り予定などがあれば抽出してください（該当なしは空文字）
-5. table_summary: 表形式データや寸法・数量・金額などの数値がある場合、要約・集計・整理してください（該当なしは空文字）
+【モード判定ルール】
+- expense: 領収書、レシート、請求書、金額のメモなど
+- construction: 現場の写真、図面、配管や資材のメモなど
+- schedule: 日時や予定、打ち合わせの約束など
+- general: 上記以外の一般的なメモや文字起こし
 
-【出力フォーマット】
-必ず以下のJSON形式のみを出力してください（Markdownのバッククォート \`\`\`json も不要です）。
+【JSON出力フォーマット（これ以外のテキストは出力しないこと）】
 {
-  "category": "分類名",
-  "ocr_text": "文字起こし結果",
-  "todos": ["タスク1", "タスク2"],
-  "schedule": "日時や予定",
-  "table_summary": "表や数値の要約"
+  "mode": "expense | construction | schedule | general",
+  "category": "分類名（例: 交通費, 設備工事, 打ち合わせ など）",
+  "summary": "内容の要約、または画像内の文字起こし",
+  "todos": ["やるべきことや確認事項1", "その2"],
+  "expense": {
+    "date": "購入日（例: 2026/10/19）",
+    "store": "店舗名や支払先",
+    "amount": 10000,
+    "tax": 1000
+  },
+  "construction": {
+    "equipment": ["配管50A", "バルブ"],
+    "safety_check": "安全上の懸念点や注意点（なければ空文字）",
+    "next_step": "推測される次の工程やアクション"
+  },
+  "schedule": {
+    "title": "カレンダーに登録する予定のタイトル",
+    "date": "20261025" // 必ずYYYYMMDDの8桁の数字にすること
+  }
 }
+※該当しない項目のオブジェクトは省略して構いません。
 `;
 
     if (content) {
@@ -69,9 +92,7 @@ export async function analyzeMemo(
       contents,
     });
 
-    const responseText = response.text || '';
-    const cleanJson = responseText.replace(/```json\n?|```/g, '').trim();
-
+    const cleanJson = (response.text || '').replace(/```json\n?|```/g, '').trim();
     return JSON.parse(cleanJson) as AnalysisResult;
   } catch (error) {
     console.error('Gemini 解析エラー:', error);
