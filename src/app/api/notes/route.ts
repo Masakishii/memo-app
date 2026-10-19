@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
-import { sendToDiscord } from '@/lib/discord';
+import { sendToDiscord, sendAiAnalysisToDiscord } from '@/lib/discord';
+import { analyzeMemo } from '@/lib/gemini';
 
 // メモ一覧の取得
 export async function GET() {
@@ -17,12 +18,12 @@ export async function GET() {
   }
 }
 
-// メモの保存 ＆ Discord 送信
+// メモの保存 ＆ Discord 送信 ＆ AI解析
 export async function POST(req: Request) {
   try {
     const { content, image } = await req.json();
 
-    // 1. Discord への送信
+    // 1. 通常の Discord 送信
     const discordResult = await sendToDiscord({
       content,
       base64Image: image,
@@ -41,6 +42,18 @@ export async function POST(req: Request) {
       .select();
 
     if (error) throw error;
+
+    // 3. バックグラウンドで Gemini 解析を実行し Discord へ投稿
+    (async () => {
+      try {
+        const analysis = await analyzeMemo(content, image);
+        if (analysis) {
+          await sendAiAnalysisToDiscord(analysis);
+        }
+      } catch (aiErr) {
+        console.error('バックグラウンド AI 処理エラー:', aiErr);
+      }
+    })();
 
     return NextResponse.json(data[0]);
   } catch (error: any) {
