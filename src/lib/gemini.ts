@@ -7,6 +7,11 @@ export interface AnalysisResult {
   category: string;
   summary: string;
   todos: string[];
+  // メールドラフト
+  email_draft?: {
+    subject: string;
+    body: string;
+  };
   // 経費モード用
   expense?: {
     date: string;
@@ -23,7 +28,7 @@ export interface AnalysisResult {
   // カレンダー連携用
   schedule?: {
     title: string;
-    date: string; // YYYYMMDD 形式
+    date: string;
   };
 }
 
@@ -48,35 +53,27 @@ export async function analyzeMemo(
 
     const promptText = `
 あなたは建設現場・オフィス・日常の業務をサポートする優秀なAIアシスタントです。
-入力されたテキストや画像（レシート、現場写真、図面、メモなど）を解析し、内容から最も適切な「モード（mode）」を自動判定して、以下のJSONフォーマットで出力してください。
+入力されたテキストや画像を解析し、内容から最も適切な「モード（mode）」を自動判定して、以下のJSONフォーマットで出力してください。
 
-【モード判定ルール】
-- expense: 領収書、レシート、請求書、金額のメモなど
-- construction: 現場の写真、図面、配管や資材のメモなど
-- schedule: 日時や予定、打ち合わせの約束など
-- general: 上記以外の一般的なメモや文字起こし
+【解析・抽出ルール】
+1. mode: expense(領収書/金額), construction(現場/図面/資材), schedule(予定/日時), general(一般)
+2. todos: ユーザーがやるべきこと、確認事項、手配が必要なものを具体的に箇条書きで抽出してください（なければ空配列）。
+3. email_draft: メモの内容をそのまま報告・連絡・相談できるビジネスメールの下書き（件名と丁寧な本文）。該当内容が薄い場合でも簡易的な共有文面を作成すること。
+4. schedule: 日時や予定があれば title と date (YYYYMMDD形式)。
 
 【JSON出力フォーマット（これ以外のテキストは出力しないこと）】
 {
   "mode": "expense | construction | schedule | general",
-  "category": "分類名（例: 交通費, 設備工事, 打ち合わせ など）",
+  "category": "分類名",
   "summary": "内容の要約、または画像内の文字起こし",
-  "todos": ["やるべきことや確認事項1", "その2"],
-  "expense": {
-    "date": "購入日（例: 2026/10/19）",
-    "store": "店舗名や支払先",
-    "amount": 10000,
-    "tax": 1000
+  "todos": ["タスク1", "タスク2"],
+  "email_draft": {
+    "subject": "【共有】本日の状況および今後の対応について",
+    "body": "お疲れ様です。標記の件につきまして、以下の通りご報告いたします..."
   },
-  "construction": {
-    "equipment": ["配管50A", "バルブ"],
-    "safety_check": "安全上の懸念点や注意点（なければ空文字）",
-    "next_step": "推測される次の工程やアクション"
-  },
-  "schedule": {
-    "title": "カレンダーに登録する予定のタイトル",
-    "date": "20261025" // 必ずYYYYMMDDの8桁の数字にすること
-  }
+  "expense": { "date": "", "store": "", "amount": 0, "tax": 0 },
+  "construction": { "equipment": [], "safety_check": "", "next_step": "" },
+  "schedule": { "title": "", "date": "20261025" }
 }
 ※該当しない項目のオブジェクトは省略して構いません。
 `;
