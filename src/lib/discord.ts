@@ -55,13 +55,14 @@ async function addTodoistTasks(todos: string[]) {
   for (const task of todos) {
     try {
       console.log(`🚀 Todoist 登録試行中: "${task}"`);
-      const res = await fetch('https://api.todoist.com/rest/v2/tasks', {
+      // URLを /rest/v2/tasks から /api/v1/tasks に更新
+      const res = await fetch('https://api.todoist.com/api/v1/tasks', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`
+          'Authorization': `Bearer ${token.trim()}`,
         },
-        body: JSON.stringify({ content: task })
+        body: JSON.stringify({ content: task }),
       });
 
       if (!res.ok) {
