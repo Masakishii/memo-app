@@ -6,13 +6,43 @@ interface DiscordSendParams {
   csvData?: string | null;
 }
 
+// 1. 通常の Discord 送信（動的タイトル・アイコン・時刻付き）
 export async function sendToDiscord({ content, base64Image, csvData }: DiscordSendParams) {
   const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
   if (!webhookUrl) return {};
 
   try {
     const formData = new FormData();
-    if (content) formData.append('content', `📝 **新規メモ**\n${content}`);
+
+    // 投稿時刻（日本時間 HH:mm）を取得
+    const timeStr = new Date().toLocaleTimeString('ja-JP', {
+      timeZone: 'Asia/Tokyo',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    // アイコンの判定（画像・CSV・テキスト）
+    let icon = '📝';
+    if (base64Image && csvData) icon = '📷📊';
+    else if (base64Image) icon = '📷';
+    else if (csvData) icon = '📊';
+
+    // 1行目からタイトルを生成（最大30文字）
+    let title = '';
+    if (content && content.trim()) {
+      const firstLine = content.trim().split('\n')[0].replace(/[#*`]/g, '').trim();
+      title = firstLine.length > 30 ? `${firstLine.slice(0, 30)}...` : firstLine;
+    } else {
+      if (base64Image) title = '写真・画像メモ';
+      else if (csvData) title = '表・データメモ';
+      else title = '新規メモ';
+    }
+
+    // Discord 送信用の本文組み立て
+    const header = `${icon} **【${title}】** \`(${timeStr})\``;
+    const bodyText = content ? `${header}\n${content}` : header;
+
+    formData.append('content', bodyText);
 
     let fileIndex = 0;
     if (base64Image) {
@@ -40,6 +70,7 @@ export async function sendToDiscord({ content, base64Image, csvData }: DiscordSe
     return {};
   }
 }
+
 
 async function addTodoistTasks(todos: string[]) {
   const token = process.env.TODOIST_API_TOKEN;
