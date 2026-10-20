@@ -2,11 +2,15 @@ import { NextResponse } from 'next/server';
 
 const TODOIST_API_BASE = 'https://api.todoist.com/api/v1/tasks';
 
-// 1. 未完了タスク一覧の取得
 export async function GET() {
   const token = process.env.TODOIST_API_TOKEN;
+  
+  // 1. トークンが設定されていない場合
   if (!token) {
-    return NextResponse.json({ error: 'TODOIST_API_TOKEN が設定されていません' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Vercelの環境変数に TODOIST_API_TOKEN が設定されていません。' },
+      { status: 500 }
+    );
   }
 
   try {
@@ -17,19 +21,26 @@ export async function GET() {
       cache: 'no-store',
     });
 
+    // 2. Todoist 側で認証エラー等の HTTP エラーが出た場合
     if (!res.ok) {
       const errText = await res.text();
-      return NextResponse.json({ error: errText }, { status: res.status });
+      return NextResponse.json(
+        { error: `Todoist API エラー [${res.status}]: ${errText}` },
+        { status: res.status }
+      );
     }
 
     const tasks = await res.json();
     return NextResponse.json(tasks);
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    // 3. ネットワーク例外エラー
+    return NextResponse.json(
+      { error: `通信エラー: ${error.message}` },
+      { status: 500 }
+    );
   }
 }
 
-// 2. タスクの一括処理（完了 / 削除）
 export async function POST(req: Request) {
   const token = process.env.TODOIST_API_TOKEN;
   if (!token) {
