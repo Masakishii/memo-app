@@ -1,28 +1,37 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import AudioRecorder from '@/components/AudioRecorder';
-import DrawingCanvas from '@/components/DrawingCanvas';
-import SimpleTable from '@/components/SimpleTable';
+import { useState, useEffect, useRef } from 'react';
+import TodoistPanel from '@/components/TodoistPanel';
+
+interface Note {
+  id: string;
+  content: string;
+  image_url: string | null;
+  created_at: string;
+}
 
 export default function Home() {
-  const [notes, setNotes] = useState<any[]>([]);
-  const [text, setText] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [showCanvas, setShowCanvas] = useState(false);
-  const [showTable, setShowTable] = useState(false);
-  
-  const [capturedImage, setCapturedImage] = useState<string | null>(null);
-  const [csvData, setCsvData] = useState<string | null>(null);
-  
-  const [isRecording, setIsRecording] = useState(false);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [content, setContent] = useState('');
+  const [image, setImage] = useState<string | null>(null);
+  const [csvData, setCsvData] = useState('');
+  const [showCsvInput, setShowCsvInput] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [fetching, setFetching] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // 1. メモ一覧の取得（最新20件）
   const fetchNotes = async () => {
     try {
       const res = await fetch('/api/notes');
-      if (res.ok) setNotes(await res.json());
-    } catch (error) {
-      console.error('取得エラー:', error);
+      if (res.ok) {
+        const data = await res.json();
+        setNotes(data);
+      }
+    } catch (err) {
+      console.error('メモ取得エラー:', err);
+    } finally {
+      setFetching(false);
     }
   };
 
@@ -30,112 +39,235 @@ export default function Home() {
     fetchNotes();
   }, []);
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!text.trim() && !capturedImage) return;
+  // 2. 画像ファイルの Base64 変換
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-    setIsSubmitting(true);
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setImage(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // 画像の選択解除
+  const handleRemoveImage = () => {
+    setImage(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  // 3. メモの送信
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!content.trim() && !image && !csvData.trim()) return;
+
+    setLoading(true);
     try {
       const res = await fetch('/api/notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          content: text,
-          image: capturedImage,
-          csvData: csvData,
+          content: content.trim(),
+          image,
+          csvData: csvData.trim() || null,
         }),
       });
 
-      if (!res.ok) throw new Error('送信に失敗しました');
+      if (!res.ok) throw new Error('メモの保存に失敗しました');
 
-      setText('');
-      setCapturedImage(null);
-      setCsvData(null);
-      fetchNotes();
-    } catch (error: any) {
-      alert(`エラー: ${error.message}`);
+      // 入力欄のリセット
+      setContent('');
+      setImage(null);
+      setCsvData('');
+      setShowCsvInput(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+
+      // 一覧の再取得
+      await fetchNotes();
+    } catch (err: any) {
+      alert(err.message || '送信エラーが発生しました');
     } finally {
-      setIsSubmitting(false);
+      setLoading(false);
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!window.confirm('このメモを削除しますか？')) return;
+  // 4. メモの手動削除
+  const handleDeleteNote = async (id: string) => {
+    if (!confirm('このメモを削除しますか？')) return;
+
     try {
       const res = await fetch(`/api/notes?id=${id}`, { method: 'DELETE' });
-      if (res.ok) fetchNotes();
-    } catch (error) {
-      console.error('削除エラー:', error);
+      if (res.ok) {
+        setNotes((prev) => prev.filter((note) => note.id !== id));
+      } else {
+        alert('削除に失敗しました');
+      }
+    } catch (err) {
+      console.error('メモ削除エラー:', err);
     }
   };
 
   return (
-    <main className="mx-auto max-w-md bg-slate-50 min-h-screen text-slate-800 pb-20">
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/80 px-4 py-3 backdrop-blur-md">
-        <div className="flex items-center gap-2">
-          <h1 className="text-lg font-bold text-slate-800">LogMemo</h1>
-          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-700">{notes.length}件</span>
+    <main className="max-w-2xl mx-auto px-4 py-8 min-h-screen text-gray-800 dark:text-gray-100">
+      {/* ヘッダー */}
+      <header className="mb-6 flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">LogMemo</h1>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            現場・業務メモ ＆ AIタスク抽出ハブ
+          </p>
         </div>
       </header>
 
-      <div className="p-4 flex flex-col gap-4">
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="メモを入力..."
-            className="min-h-[80px] w-full resize-none rounded-lg bg-slate-50 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
+      {/* メモ投稿フォーム */}
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white dark:bg-gray-800 rounded-xl p-4 shadow-sm border border-gray-200 dark:border-gray-700 space-y-3"
+      >
+        <textarea
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          placeholder="メモを入力（例: 明日の19時にタイヤ交換所長了解済み、配管バルブ発注など）..."
+          rows={3}
+          className="w-full p-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none text-sm"
+        />
 
-          {capturedImage && (
-            <div className="relative inline-block w-fit">
-              <img src={capturedImage} alt="添付画像" className="max-h-40 rounded-lg border border-slate-200 object-contain shadow-sm" />
-              {csvData && (
-                <div className="absolute bottom-2 left-2 rounded bg-black/60 px-2 py-0.5 text-[10px] text-white backdrop-blur">
-                  📄 CSV添付あり
-                </div>
-              )}
-              <button type="button" onClick={() => { setCapturedImage(null); setCsvData(null); }} className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-slate-700 text-white shadow-md hover:bg-slate-800 transition">✕</button>
+        {/* CSV/表データ入力エリア（開閉式） */}
+        {showCsvInput && (
+          <div className="space-y-1">
+            <div className="flex justify-between items-center text-xs text-gray-500">
+              <span>CSV/表データ入力（カンマ区切りまたはタブ区切り）:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCsvInput(false);
+                  setCsvData('');
+                }}
+                className="text-gray-400 hover:text-gray-600"
+              >
+                ✕ 閉じる
+              </button>
             </div>
-          )}
+            <textarea
+              value={csvData}
+              onChange={(e) => setCsvData(e.target.value)}
+              placeholder="品名,数量,単価&#10;50Aバルブ,2,12000"
+              rows={3}
+              className="w-full p-2.5 font-mono text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+            />
+          </div>
+        )}
 
-          {showCanvas ? (
-            <DrawingCanvas onSave={(img) => { setCapturedImage(img); setShowCanvas(false); }} onCancel={() => setShowCanvas(false)} />
-          ) : showTable ? (
-            <SimpleTable onSave={(imgUrl, csv) => { 
-              setCapturedImage(imgUrl); 
-              setCsvData(csv); 
-              setShowTable(false); 
-            }} onCancel={() => setShowTable(false)} />
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              <AudioRecorder isRecording={isRecording} setIsRecording={setIsRecording} onTranscript={(newText) => { setText((prev) => prev ? `${prev}\n${newText}` : newText); }} />
-              <button type="button" onClick={() => setShowCanvas(true)} className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100">🎨 手書き/スタンプ</button>
-              <button type="button" onClick={() => setShowTable(true)} className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100">📊 表作成</button>
-            </div>
-          )}
+        {/* 画像プレビュー */}
+        {image && (
+          <div className="relative inline-block mt-2">
+            <img
+              src={image}
+              alt="プレビュー"
+              className="h-24 w-auto rounded-lg border border-gray-200 dark:border-gray-700 object-cover"
+            />
+            <button
+              type="button"
+              onClick={handleRemoveImage}
+              className="absolute -top-2 -right-2 bg-red-600 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs shadow hover:bg-red-700"
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
-          <button type="submit" disabled={isSubmitting || (!text.trim() && !capturedImage)} className="mt-1 w-full rounded-lg bg-indigo-600 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-40">
-            {isSubmitting ? '送信中...' : '送信する'}
+        {/* 下部アクションバー */}
+        <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-700/60">
+          <div className="flex items-center gap-2">
+            {/* 写真添付ボタン */}
+            <label className="cursor-pointer text-xs px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-1.5 transition">
+              <span>📷 写真/画像</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleImageChange}
+                className="hidden"
+              />
+            </label>
+
+            {/* CSV表データ切り替えボタン */}
+            <button
+              type="button"
+              onClick={() => setShowCsvInput(!showCsvInput)}
+              className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-1.5 transition"
+            >
+              <span>📊 表データ</span>
+            </button>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading || (!content.trim() && !image && !csvData.trim())}
+            className="px-5 py-2 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition shadow-sm"
+          >
+            {loading ? '送信中...' : 'メモを保存'}
           </button>
-        </form>
-
-        <div className="flex flex-col gap-3">
-          {notes.map((note) => (
-            <div key={note.id} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-              <p className="whitespace-pre-wrap text-sm text-slate-700 leading-relaxed">{note.content}</p>
-              {note.image_url && (
-                <img src={note.image_url} alt="添付画像" className="mt-3 max-h-60 rounded-lg border border-slate-100 object-contain bg-slate-50 w-full" />
-              )}
-              <div className="mt-3 flex items-center justify-between border-t border-slate-50 pt-2">
-                <span className="text-[10px] text-slate-400">{new Date(note.created_at).toLocaleString('ja-JP')}</span>
-                <button onClick={() => handleDelete(note.id)} className="rounded px-2 py-1 text-[10px] font-medium text-slate-400 transition hover:bg-red-50 hover:text-red-500">削除</button>
-              </div>
-            </div>
-          ))}
-          {notes.length === 0 && <div className="text-center py-10 text-xs text-slate-400">メモがありません。</div>}
         </div>
-      </div>
+      </form>
+
+      {/* 🌟 Todoist 一括管理パネル */}
+      <TodoistPanel />
+
+      {/* 過去のメモ一覧（Supabase 最大20件） */}
+      <section className="mt-8 space-y-4">
+        <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+          <span className="font-semibold">直近のメモ履歴（最新20件）</span>
+          <span>{notes.length} 件</span>
+        </div>
+
+        {fetching ? (
+          <div className="text-center py-8 text-sm text-gray-400">読み込み中...</div>
+        ) : notes.length === 0 ? (
+          <div className="text-center py-8 text-sm text-gray-400 bg-white dark:bg-gray-800 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
+            まだメモがありません
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {notes.map((note) => (
+              <div
+                key={note.id}
+                className="p-4 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-sm whitespace-pre-wrap leading-relaxed text-gray-800 dark:text-gray-200">
+                    {note.content}
+                  </p>
+                  <button
+                    onClick={() => handleDeleteNote(note.id)}
+                    className="text-xs text-gray-400 hover:text-red-500 shrink-0 p-1"
+                    title="削除"
+                  >
+                    🗑️
+                  </button>
+                </div>
+
+                {note.image_url && (
+                  <div className="pt-2">
+                    <img
+                      src={note.image_url}
+                      alt="添付画像"
+                      className="max-h-48 rounded-lg border border-gray-100 dark:border-gray-700 object-cover"
+                    />
+                  </div>
+                )}
+
+                <div className="text-[11px] text-gray-400 pt-1">
+                  {new Date(note.created_at).toLocaleString('ja-JP')}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </main>
   );
 }
