@@ -19,32 +19,37 @@ export default function TodoistPanel() {
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // タスク一覧を取得
+  // タスク一覧を取得（配列安全ガード付き）
   const fetchTasks = async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/todoist');
-      if (!res.ok) throw new Error('タスクの取得に失敗しました');
       const data = await res.json();
+
+      if (!res.ok || !Array.isArray(data)) {
+        throw new Error(data?.error || 'タスク一覧の取得に失敗しました');
+      }
+
       setTasks(data);
       setSelectedIds([]);
     } catch (err: any) {
-      setError(err.message);
+      console.error('Todoist 取得エラー:', err);
+      setError(err.message || 'タスクを取得できませんでした');
+      setTasks([]); // 絶対に配列を維持
     } finally {
       setLoading(false);
     }
   };
 
-  // パネルを開いた初回のみ自動取得
   useEffect(() => {
-    if (isOpen && tasks.length === 0) {
+    if (isOpen) {
       fetchTasks();
     }
   }, [isOpen]);
 
-  // 全選択 / 全解除
   const handleSelectAll = () => {
+    if (!Array.isArray(tasks)) return;
     if (selectedIds.length === tasks.length) {
       setSelectedIds([]);
     } else {
@@ -52,14 +57,12 @@ export default function TodoistPanel() {
     }
   };
 
-  // 個別選択
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
     );
   };
 
-  // 一括処理の実行（close: 完了 / delete: 削除）
   const handleBatchAction = async (action: 'close' | 'delete') => {
     if (selectedIds.length === 0) return;
     const actionLabel = action === 'close' ? '完了' : '削除';
@@ -76,8 +79,6 @@ export default function TodoistPanel() {
       });
 
       if (!res.ok) throw new Error(`一括${actionLabel}に失敗しました`);
-
-      // 成功後にリスト再取得
       await fetchTasks();
     } catch (err: any) {
       alert(err.message);
@@ -86,56 +87,59 @@ export default function TodoistPanel() {
     }
   };
 
+  const safeTasks = Array.isArray(tasks) ? tasks : [];
+
   return (
-    <div className="mt-8 border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden shadow-sm bg-white dark:bg-gray-800">
-      {/* アコーディオンヘッダー */}
+    <div className="mt-6 rounded-xl overflow-hidden shadow-sm border border-slate-700 bg-white">
+      {/* 画像1通りのダークネイビーのアコーディオンバー */}
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full px-5 py-4 flex items-center justify-between text-left font-semibold text-gray-800 dark:text-gray-100 bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 transition"
+        className="w-full px-5 py-3.5 flex items-center justify-between text-left font-semibold text-white bg-[#253243] hover:bg-[#1e2938] transition"
       >
-        <span className="flex items-center gap-2">
+        <span className="flex items-center gap-2 text-sm tracking-wide">
           <span>📋</span>
           <span>Todoist タスク一括整理</span>
-          {tasks.length > 0 && (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-600 dark:bg-red-900/50 dark:text-red-300 font-bold">
-              {tasks.length}件
+          {safeTasks.length > 0 && (
+            <span className="text-xs px-2 py-0.5 rounded-full bg-red-500 text-white font-bold ml-1">
+              {safeTasks.length}件
             </span>
           )}
         </span>
-        <span className="text-gray-400 text-sm">{isOpen ? '▲ 閉じる' : '▼ 開く'}</span>
+        <span className="text-gray-300 text-xs font-normal">
+          {isOpen ? '▲ 閉じる' : '▼ 開く'}
+        </span>
       </button>
 
-      {/* アコーディオン中身 */}
+      {/* 開いた時の中身 */}
       {isOpen && (
-        <div className="p-5 border-t border-gray-200 dark:border-gray-700">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="p-4 border-t border-gray-200 bg-gray-50/50">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleSelectAll}
-                disabled={tasks.length === 0}
-                className="text-xs px-3 py-1.5 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
+                disabled={safeTasks.length === 0}
+                className="text-xs px-3 py-1.5 rounded bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 transition"
               >
-                {selectedIds.length === tasks.length && tasks.length > 0 ? '全解除' : '全選択'}
+                {selectedIds.length === safeTasks.length && safeTasks.length > 0 ? '全解除' : '全選択'}
               </button>
               <button
                 type="button"
                 onClick={fetchTasks}
                 disabled={loading}
-                className="text-xs px-3 py-1.5 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 flex items-center gap-1"
+                className="text-xs px-3 py-1.5 rounded bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 transition flex items-center gap-1"
               >
                 🔄 再読み込み
               </button>
             </div>
 
-            {/* 一括アクションボタン */}
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => handleBatchAction('close')}
                 disabled={selectedIds.length === 0 || processing}
-                className="text-xs px-3 py-1.5 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50 transition"
+                className="text-xs px-3 py-1.5 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-40 transition shadow-sm"
               >
                 ✅ 選択分を一括完了 ({selectedIds.length})
               </button>
@@ -143,7 +147,7 @@ export default function TodoistPanel() {
                 type="button"
                 onClick={() => handleBatchAction('delete')}
                 disabled={selectedIds.length === 0 || processing}
-                className="text-xs px-3 py-1.5 rounded bg-rose-600 text-white font-medium hover:bg-rose-700 disabled:opacity-50 transition"
+                className="text-xs px-3 py-1.5 rounded bg-rose-600 text-white font-medium hover:bg-rose-700 disabled:opacity-40 transition shadow-sm"
               >
                 🗑️ 削除
               </button>
@@ -151,40 +155,36 @@ export default function TodoistPanel() {
           </div>
 
           {error && (
-            <div className="text-sm text-red-500 bg-red-50 dark:bg-red-900/20 p-3 rounded mb-3">
-              {error}
+            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200 p-2.5 rounded-lg mb-3">
+              ⚠️ {error}
             </div>
           )}
 
           {loading ? (
-            <div className="text-center py-8 text-sm text-gray-500">Todoist からタスクを取得中...</div>
-          ) : tasks.length === 0 ? (
-            <div className="text-center py-8 text-sm text-gray-400">未完了タスクはありません 🎉</div>
+            <div className="text-center py-6 text-xs text-gray-500">Todoistからタスクを取得中...</div>
+          ) : safeTasks.length === 0 ? (
+            <div className="text-center py-6 text-xs text-gray-400">未完了タスクはありません</div>
           ) : (
-            <ul className="divide-y divide-gray-100 dark:divide-gray-700 max-h-96 overflow-y-auto">
-              {tasks.map((task) => (
+            <ul className="divide-y divide-gray-200 bg-white rounded-lg border border-gray-200 max-h-72 overflow-y-auto">
+              {safeTasks.map((task) => (
                 <li
                   key={task.id}
                   onClick={() => toggleSelect(task.id)}
-                  className={`py-2.5 px-3 rounded flex items-center justify-between cursor-pointer transition ${
-                    selectedIds.includes(task.id)
-                      ? 'bg-blue-50 dark:bg-blue-900/30'
-                      : 'hover:bg-gray-50 dark:hover:bg-gray-700/30'
+                  className={`py-2 px-3 flex items-center justify-between cursor-pointer transition text-sm ${
+                    selectedIds.includes(task.id) ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-gray-50 text-gray-700'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5">
                     <input
                       type="checkbox"
                       checked={selectedIds.includes(task.id)}
-                      onChange={() => {}} // liクリック側で制御
+                      onChange={() => {}}
                       className="rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
                     />
-                    <span className="text-sm text-gray-800 dark:text-gray-200">
-                      {task.content}
-                    </span>
+                    <span>{task.content}</span>
                   </div>
                   {task.due?.date && (
-                    <span className="text-xs text-gray-400 shrink-0 ml-2">
+                    <span className="text-[11px] text-gray-400 shrink-0 ml-2">
                       📅 {task.due.date}
                     </span>
                   )}
