@@ -19,7 +19,7 @@ export default function TodoistPanel() {
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // タスク一覧を取得（配列安全ガード付き）
+// タスク一覧を取得（全レスポンス形式対応＋デバッグログ付き）
   const fetchTasks = async () => {
     setLoading(true);
     setError(null);
@@ -27,26 +27,37 @@ export default function TodoistPanel() {
       const res = await fetch('/api/todoist');
       const data = await res.json();
 
-      if (!res.ok || !Array.isArray(data)) {
-        throw new Error(data?.error || 'タスク一覧の取得に失敗しました');
+      // コンソールに生データを出力して確認可能にする
+      console.log('📦 Todoist API 生レスポンス:', data);
+
+      if (!res.ok) {
+        throw new Error(data?.error || `HTTPエラー [${res.status}]`);
       }
 
-      setTasks(data);
+      // 配列そのまま、または各プロパティ（items / tasks / results）に包まれていても抽出
+      let taskList: TodoistTask[] = [];
+      if (Array.isArray(data)) {
+        taskList = data;
+      } else if (Array.isArray(data?.items)) {
+        taskList = data.items;
+      } else if (Array.isArray(data?.tasks)) {
+        taskList = data.tasks;
+      } else if (Array.isArray(data?.results)) {
+        taskList = data.results;
+      } else {
+        throw new Error(`予期しないデータ形式です: ${JSON.stringify(data).slice(0, 100)}`);
+      }
+
+      setTasks(taskList);
       setSelectedIds([]);
     } catch (err: any) {
       console.error('Todoist 取得エラー:', err);
       setError(err.message || 'タスクを取得できませんでした');
-      setTasks([]); // 絶対に配列を維持
+      setTasks([]);
     } finally {
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    if (isOpen) {
-      fetchTasks();
-    }
-  }, [isOpen]);
 
   const handleSelectAll = () => {
     if (!Array.isArray(tasks)) return;
