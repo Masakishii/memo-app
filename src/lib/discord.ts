@@ -6,7 +6,6 @@ interface DiscordSendParams {
   csvData?: string | null;
 }
 
-// 1. 通常の Discord 送信（メモ本体）
 export async function sendToDiscord({ content, base64Image, csvData }: DiscordSendParams) {
   const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
   if (!webhookUrl) return {};
@@ -42,7 +41,6 @@ export async function sendToDiscord({ content, base64Image, csvData }: DiscordSe
   }
 }
 
-// 2. Todoist 自動登録
 async function addTodoistTasks(todos: string[]) {
   const token = process.env.TODOIST_API_TOKEN;
 
@@ -55,14 +53,13 @@ async function addTodoistTasks(todos: string[]) {
   for (const task of todos) {
     try {
       console.log(`🚀 Todoist 登録試行中: "${task}"`);
-      // URLを /rest/v2/tasks から /api/v1/tasks に更新
       const res = await fetch('https://api.todoist.com/api/v1/tasks', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
+          'Authorization': `Bearer ${token.trim()}`
         },
-        body: JSON.stringify({ content: task }),
+        body: JSON.stringify({ content: task })
       });
 
       if (!res.ok) {
@@ -80,17 +77,9 @@ async function addTodoistTasks(todos: string[]) {
   return successCount > 0;
 }
 
-// 3. AI 解析結果投稿
 export async function sendAiAnalysisToDiscord(analysis: AnalysisResult) {
   const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
   if (!webhookUrl) return;
-
-  // デバッグログ: AIが解析した内容を出力
-  console.log('🤖 AI解析結果受取:', JSON.stringify({
-    mode: analysis.mode,
-    category: analysis.category,
-    todos: analysis.todos,
-  }));
 
   const fields = [
     { name: '🏷️ 分類', value: analysis.category || '未分類', inline: true },
@@ -104,8 +93,9 @@ export async function sendAiAnalysisToDiscord(analysis: AnalysisResult) {
     });
   }
 
-  if (analysis.schedule) {
-    const calUrl = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(analysis.schedule.title)}&dates=${analysis.schedule.date}/${analysis.schedule.date}`;
+  // カレンダー時間指定対応
+  if (analysis.schedule && analysis.schedule.start && analysis.schedule.end) {
+    const calUrl = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(analysis.schedule.title)}&dates=${analysis.schedule.start}/${analysis.schedule.end}`;
     fields.push({ name: '📅 予定抽出', value: `**${analysis.schedule.title}**\n[👉 カレンダーに登録](${calUrl})`, inline: false });
   }
 
@@ -113,17 +103,13 @@ export async function sendAiAnalysisToDiscord(analysis: AnalysisResult) {
     fields.push({ name: '🎯 メモの趣旨', value: analysis.purpose, inline: false });
   }
 
-  // ToDo 判定ログ
   if (analysis.todos && analysis.todos.length > 0) {
-    console.log(`📋 ToDo 検出 (${analysis.todos.length}件):`, analysis.todos);
     const isTodoistAdded = await addTodoistTasks(analysis.todos);
     fields.push({
       name: `📋 ToDo / 確認事項 ${isTodoistAdded ? '✅ Todoist自動登録済' : '⚠️ Todoist未登録'}`,
       value: analysis.todos.map((t) => `・[ ] ${t}`).join('\n'),
       inline: false,
     });
-  } else {
-    console.log('ℹ️ AI はこのメモから ToDo（タスク）を検出しませんでした (0件)');
   }
 
   if (analysis.summary) {
