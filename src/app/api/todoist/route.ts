@@ -6,7 +6,7 @@ const TODOIST_API_BASE = 'https://api.todoist.com/api/v1/tasks';
 export async function GET() {
   const token = process.env.TODOIST_API_TOKEN;
   if (!token) {
-    return NextResponse.json({ error: 'TODOIST_API_TOKEN is not set' }, { status: 500 });
+    return NextResponse.json({ error: 'TODOIST_API_TOKEN が設定されていません' }, { status: 500 });
   }
 
   try {
@@ -14,7 +14,6 @@ export async function GET() {
       headers: {
         Authorization: `Bearer ${token.trim()}`,
       },
-      // キャッシュ無効化（常に最新タスクを取得）
       cache: 'no-store',
     });
 
@@ -30,18 +29,18 @@ export async function GET() {
   }
 }
 
-// 2. タスクの一括処理（完了または削除）
+// 2. タスクの一括処理（完了 / 削除）
 export async function POST(req: Request) {
   const token = process.env.TODOIST_API_TOKEN;
   if (!token) {
-    return NextResponse.json({ error: 'TODOIST_API_TOKEN is not set' }, { status: 500 });
+    return NextResponse.json({ error: 'TODOIST_API_TOKEN が設定されていません' }, { status: 500 });
   }
 
   try {
-    const { taskIds, action } = await req.json(); // action: 'close' | 'delete'
+    const { taskIds, action } = await req.json();
 
     if (!taskIds || !Array.isArray(taskIds) || taskIds.length === 0) {
-      return NextResponse.json({ error: 'No taskIds provided' }, { status: 400 });
+      return NextResponse.json({ error: 'taskIds が指定されていません' }, { status: 400 });
     }
 
     const results = await Promise.allSettled(
@@ -59,15 +58,13 @@ export async function POST(req: Request) {
           },
         });
 
-        if (!res.ok) {
-          throw new Error(`Failed to ${action} task ${id}`);
-        }
+        if (!res.ok) throw new Error(`Failed to ${action} task ${id}`);
         return id;
       })
     );
 
     const successCount = results.filter((r) => r.status === 'fulfilled').length;
-    return NextResponse.json({ success: true, processed: successCount, total: taskIds.length });
+    return NextResponse.json({ success: true, processed: successCount });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
