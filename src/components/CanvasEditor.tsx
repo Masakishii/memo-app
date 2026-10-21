@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 
-// 🌟 現場専用の精密ベクターイラスト（文字スタンプを完全撤廃）
+// 現場用ベクターイラスト（SVG）
 const CUSTOM_ICONS: Record<string, { label: string; svg: string }> = {
   cone: {
     label: 'カラーコーン',
@@ -63,7 +63,7 @@ const CUSTOM_ICONS: Record<string, { label: string; svg: string }> = {
   },
 };
 
-// 🌟 Discordライクなカテゴリ別スタンプ群
+// 🌟 現場専用アイコン＋厳選スタンプ絵文字群（20個追加版）
 const EMOJI_CATEGORIES = [
   {
     name: '現場・保安',
@@ -75,14 +75,31 @@ const EMOJI_CATEGORIES = [
       { type: 'icon', id: 'pin', label: 'ピン' },
       { type: 'emoji', val: '🛑' }, { type: 'emoji', val: '⛔' }, { type: 'emoji', val: '🚧' },
       { type: 'emoji', val: '⚠️' }, { type: 'emoji', val: '🚷' }, { type: 'emoji', val: '👷' },
-      { type: 'emoji', val: '🚗' }, { type: 'emoji', val: '🚚' }, { type: 'emoji', val: '🏗️' },
+      { type: 'emoji', val: '🔨' }, { type: 'emoji', val: '🧰' }, { type: 'emoji', val: '📏' },
+      { type: 'emoji', val: '⚡' }, { type: 'emoji', val: '🧯' }, { type: 'emoji', val: '🚪' },
+      { type: 'emoji', val: '🏢' }, { type: 'emoji', val: '🚻' }, { type: 'emoji', val: '🚗' },
+      { type: 'emoji', val: '🚚' }, { type: 'emoji', val: '🏗️' },
     ],
   },
   {
-    name: '感情・キャラ',
+    name: '指示・記号',
+    items: [
+      { type: 'emoji', val: '⭕' }, { type: 'emoji', val: '❌' }, { type: 'emoji', val: '❓' },
+      { type: 'emoji', val: '❗' }, { type: 'emoji', val: '🆗' }, { type: 'emoji', val: '🎯' },
+      { type: 'emoji', val: '🔍' }, { type: 'emoji', val: '💡' }, { type: 'emoji', val: '🔑' },
+      { type: 'emoji', val: '📢' }, { type: 'emoji', val: '💬' }, { type: 'emoji', val: '➡️' },
+      { type: 'emoji', val: '⬅️' }, { type: 'emoji', val: '⬆️' }, { type: 'emoji', val: '⬇️' },
+      { type: 'emoji', val: '🔄' }, { type: 'emoji', val: '↔️' }, { type: 'emoji', val: '①' },
+      { type: 'emoji', val: '②' }, { type: 'emoji', val: '③' },
+    ],
+  },
+  {
+    name: '感情・リアクション',
     items: [
       { type: 'emoji', val: '😀' }, { type: 'emoji', val: '😎' }, { type: 'emoji', val: '🤔' },
       { type: 'emoji', val: '👀' }, { type: 'emoji', val: '👍' }, { type: 'emoji', val: '👎' },
+      { type: 'emoji', val: '👏' }, { type: 'emoji', val: '🫡' }, { type: 'emoji', val: '🏆' },
+      { type: 'emoji', val: '🤝' }, { type: 'emoji', val: '🥺' }, { type: 'emoji', val: '🤯' },
       { type: 'emoji', val: '🔥' }, { type: 'emoji', val: '✨' }, { type: 'emoji', val: '🎉' },
       { type: 'emoji', val: '💯' }, { type: 'emoji', val: '🧍' }, { type: 'emoji', val: '🚶' },
     ],
@@ -91,23 +108,28 @@ const EMOJI_CATEGORIES = [
     name: '自然・動物',
     items: [
       { type: 'emoji', val: '🐱' }, { type: 'emoji', val: '🦝' }, { type: 'emoji', val: '🦊' },
-      { type: 'emoji', val: '🐶' }, { type: 'emoji', val: '🕊️' }, { type: 'emoji', val: '🌳' },
-      { type: 'emoji', val: '🌿' }, { type: 'emoji', val: '🏞️' }, { type: 'emoji', val: '🛣️' },
-      { type: 'emoji', val: '☀️' }, { type: 'emoji', val: '☁️' }, { type: 'emoji', val: '☔' },
-      { type: 'emoji', val: '❄️' }, { type: 'emoji', val: '💨' },
-    ],
-  },
-  {
-    name: '記号・矢印',
-    items: [
-      { type: 'emoji', val: '⭕' }, { type: 'emoji', val: '❌' }, { type: 'emoji', val: '❓' },
-      { type: 'emoji', val: '❗' }, { type: 'emoji', val: '🆗' }, { type: 'emoji', val: '➡️' },
-      { type: 'emoji', val: '⬅️' }, { type: 'emoji', val: '⬆️' }, { type: 'emoji', val: '⬇️' },
-      { type: 'emoji', val: '🔄' }, { type: 'emoji', val: '↔️' }, { type: 'emoji', val: '①' },
-      { type: 'emoji', val: '②' }, { type: 'emoji', val: '③' },
+      { type: 'emoji', val: '🐶' }, { type: 'emoji', val: '🌳' }, { type: 'emoji', val: '🌿' },
+      { type: 'emoji', val: '🏞️' }, { type: 'emoji', val: '🛣️' }, { type: 'emoji', val: '☀️' },
+      { type: 'emoji', val: '☁️' }, { type: 'emoji', val: '☔' }, { type: 'emoji', val: '❄️' },
+      { type: 'emoji', val: '💨' },
     ],
   },
 ];
+
+// 仮配置オブジェクトの型定義
+interface ActiveShape {
+  type: 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp';
+  color: string;
+  lineWidth: number;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+  arrowStyle: 'single' | 'double' | 'dimension';
+  hatchType: 'diagonal' | 'cross' | 'dots';
+  stampData?: { type: 'emoji' | 'icon'; val: string; size: number };
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
 
 interface Props {
   baseImage?: string | null;
@@ -123,11 +145,15 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
   const [mode, setMode] = useState<
     'pen' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp'
   >('pen');
+
+  // 線種・矢印・ハッチング設定
+  const [lineStyle, setLineStyle] = useState<'solid' | 'dashed' | 'dotted'>('solid');
+  const [arrowStyle, setArrowStyle] = useState<'single' | 'double' | 'dimension'>('single');
   const [hatchType, setHatchType] = useState<'diagonal' | 'cross' | 'dots'>('diagonal');
   const [color, setColor] = useState('#ef4444');
   const [lineWidth, setLineWidth] = useState(3);
 
-  // 選択中スタンプ情報
+  // スタンプ用
   const [selectedStamp, setSelectedStamp] = useState<{ type: 'emoji' | 'icon'; val: string }>({
     type: 'icon',
     val: 'cone',
@@ -135,20 +161,17 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [activeCategory, setActiveCategory] = useState(0);
 
+  // 履歴管理
   const [history, setHistory] = useState<ImageData[]>([]);
   const [isDrawing, setIsDrawing] = useState(false);
   const [startPos, setStartPos] = useState({ x: 0, y: 0 });
 
-  // 仮配置スタンプ
-  const [activeStamp, setActiveStamp] = useState<{
-    type: 'emoji' | 'icon';
-    val: string;
-    x: number;
-    y: number;
-    size: number;
-  } | null>(null);
-  const [isDraggingStamp, setIsDraggingStamp] = useState(false);
+  // 🌟 アプローチA: 描いた直後の仮配置図形
+  const [activeShape, setActiveShape] = useState<ActiveShape | null>(null);
+  const [isDraggingShape, setIsDraggingShape] = useState(false);
+  const [dragOffsetStart, setDragOffsetStart] = useState({ x: 0, y: 0 });
 
+  // キャンバスの初期化
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -184,6 +207,10 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
   };
 
   const undo = () => {
+    if (activeShape) {
+      setActiveShape(null);
+      return;
+    }
     if (history.length <= 1) return;
     const newHistory = [...history];
     newHistory.pop();
@@ -204,8 +231,73 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     };
   };
 
-  // ☁️ 雲マーク（改訂雲）の描画ロジック
-  const drawCloud = (context: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) => {
+  // 線種ダッシュの設定
+  const applyLineDash = (context: CanvasRenderingContext2D, style: 'solid' | 'dashed' | 'dotted', width: number) => {
+    if (style === 'dashed') {
+      context.setLineDash([width * 3, width * 2]);
+    } else if (style === 'dotted') {
+      context.setLineDash([width, width * 1.5]);
+    } else {
+      context.setLineDash([]);
+    }
+  };
+
+  // 矢印の汎用描画
+  const drawArrowShape = (
+    context: CanvasRenderingContext2D,
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    type: 'single' | 'double' | 'dimension',
+    width: number
+  ) => {
+    const headlen = 14 + width;
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const angle = Math.atan2(dy, dx);
+
+    // 主線
+    context.beginPath();
+    context.moveTo(fromX, fromY);
+    context.lineTo(toX, toY);
+    context.stroke();
+
+    // 矢尻（終点）
+    context.beginPath();
+    context.moveTo(toX, toY);
+    context.lineTo(toX - headlen * Math.cos(angle - Math.PI / 6), toY - headlen * Math.sin(angle - Math.PI / 6));
+    context.lineTo(toX - headlen * Math.cos(angle + Math.PI / 6), toY - headlen * Math.sin(angle + Math.PI / 6));
+    context.closePath();
+    context.fill();
+
+    // 始点側
+    if (type === 'double' || type === 'dimension') {
+      context.beginPath();
+      context.moveTo(fromX, fromY);
+      context.lineTo(fromX + headlen * Math.cos(angle - Math.PI / 6), fromY + headlen * Math.sin(angle - Math.PI / 6));
+      context.lineTo(fromX + headlen * Math.cos(angle + Math.PI / 6), fromY + headlen * Math.sin(angle + Math.PI / 6));
+      context.closePath();
+      context.fill();
+    }
+
+    // 寸法線ストッパー
+    if (type === 'dimension') {
+      const stopLen = 12 + width;
+      const perpAngle = angle + Math.PI / 2;
+      context.beginPath();
+      // 始点ストッパー
+      context.moveTo(fromX + stopLen * Math.cos(perpAngle), fromY + stopLen * Math.sin(perpAngle));
+      context.lineTo(fromX - stopLen * Math.cos(perpAngle), fromY - stopLen * Math.sin(perpAngle));
+      // 終点ストッパー
+      context.moveTo(toX + stopLen * Math.cos(perpAngle), toY + stopLen * Math.sin(perpAngle));
+      context.lineTo(toX - stopLen * Math.cos(perpAngle), toY - stopLen * Math.sin(perpAngle));
+      context.stroke();
+    }
+  };
+
+  // ふわふわ雲マーク
+  const drawCloudShape = (context: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) => {
     const minX = Math.min(x0, x1);
     const maxX = Math.max(x0, x1);
     const minY = Math.min(y0, y1);
@@ -214,38 +306,40 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     const h = maxY - minY;
     if (w < 15 || h < 15) return;
 
-    const step = 22;
-    const stepsX = Math.max(1, Math.round(w / step));
+    const stepSize = 24;
+    const stepsX = Math.max(1, Math.round(w / stepSize));
     const stepX = w / stepsX;
-    const stepsY = Math.max(1, Math.round(h / step));
+    const stepsY = Math.max(1, Math.round(h / stepSize));
     const stepY = h / stepsY;
 
+    const pts: { x: number; y: number }[] = [];
+    for (let i = 0; i < stepsX; i++) pts.push({ x: minX + i * stepX, y: minY });
+    for (let i = 0; i < stepsY; i++) pts.push({ x: maxX, y: minY + i * stepY });
+    for (let i = stepsX - 1; i >= 0; i--) pts.push({ x: maxX - i * stepX, y: maxY });
+    for (let i = stepsY - 1; i >= 0; i--) pts.push({ x: minX, y: maxY - i * stepY });
+
     context.beginPath();
-    // 上辺
-    for (let i = 0; i < stepsX; i++) {
-      const mx = minX + i * stepX + stepX / 2;
-      context.arc(mx, minY, stepX / 1.7, Math.PI, 0, false);
+    context.moveTo(pts[0].x, pts[0].y);
+    for (let i = 0; i < pts.length; i++) {
+      const p1 = pts[i];
+      const p2 = pts[(i + 1) % pts.length];
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist === 0) continue;
+      const nx = dy / dist;
+      const ny = -dx / dist;
+      const mx = (p1.x + p2.x) / 2;
+      const my = (p1.y + p2.y) / 2;
+      const bulge = dist * 0.65;
+      context.quadraticCurveTo(mx + nx * bulge, my + ny * bulge, p2.x, p2.y);
     }
-    // 右辺
-    for (let i = 0; i < stepsY; i++) {
-      const my = minY + i * stepY + stepY / 2;
-      context.arc(maxX, my, stepY / 1.7, -Math.PI / 2, Math.PI / 2, false);
-    }
-    // 下辺
-    for (let i = stepsX - 1; i >= 0; i--) {
-      const mx = minX + i * stepX + stepX / 2;
-      context.arc(mx, maxY, stepX / 1.7, 0, Math.PI, false);
-    }
-    // 左辺
-    for (let i = stepsY - 1; i >= 0; i--) {
-      const my = minY + i * stepY + stepY / 2;
-      context.arc(minX, my, stepY / 1.7, Math.PI / 2, -Math.PI / 2, false);
-    }
+    context.closePath();
     context.stroke();
   };
 
-  // 🏁 ハッチング（網掛け）の描画ロジック
-  const drawHatching = (
+  // ハッチング
+  const drawHatchingShape = (
     context: CanvasRenderingContext2D,
     x0: number,
     y0: number,
@@ -293,17 +387,87 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     context.restore();
   };
 
+  // 単一図形の描画
+  const renderShape = useCallback(
+    (context: CanvasRenderingContext2D, shape: ActiveShape) => {
+      context.save();
+      context.lineWidth = shape.lineWidth;
+      context.strokeStyle = shape.color;
+      context.fillStyle = shape.color;
+      context.lineCap = 'round';
+      context.lineJoin = 'round';
+      applyLineDash(context, shape.lineStyle, shape.lineWidth);
+
+      const { x0, y0, x1, y1 } = shape;
+
+      switch (shape.type) {
+        case 'line':
+          context.beginPath();
+          context.moveTo(x0, y0);
+          context.lineTo(x1, y1);
+          context.stroke();
+          break;
+        case 'arrow':
+          drawArrowShape(context, x0, y0, x1, y1, shape.arrowStyle, shape.lineWidth);
+          break;
+        case 'rect':
+          context.beginPath();
+          context.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+          context.stroke();
+          break;
+        case 'circle':
+          context.beginPath();
+          const radius = Math.sqrt(Math.pow(x1 - x0, 2) + Math.pow(y1 - y0, 2));
+          context.arc(x0, y0, radius, 0, 2 * Math.PI);
+          context.stroke();
+          break;
+        case 'triangle':
+          context.beginPath();
+          context.moveTo(x0 + (x1 - x0) / 2, y0);
+          context.lineTo(x1, y1);
+          context.lineTo(x0, y1);
+          context.closePath();
+          context.stroke();
+          break;
+        case 'cross':
+          context.beginPath();
+          context.moveTo(x0, y0);
+          context.lineTo(x1, y1);
+          context.moveTo(x1, y0);
+          context.lineTo(x0, y1);
+          context.stroke();
+          break;
+        case 'cloud':
+          drawCloudShape(context, x0, y0, x1, y1);
+          break;
+        case 'hatch':
+          drawHatchingShape(context, x0, y0, x1, y1, shape.hatchType);
+          break;
+      }
+      context.restore();
+    },
+    []
+  );
+
+  // マウス/タッチ操作ハンドラ
   const handlePointerDown = (e: any) => {
-    if (activeStamp) return;
+    if (activeShape) return;
     const { x, y } = getCoords(e);
 
     if (mode === 'stamp') {
-      setActiveStamp({
-        type: selectedStamp.type,
-        val: selectedStamp.val,
-        x,
-        y,
-        size: selectedStamp.type === 'icon' ? 70 : 50,
+      const size = selectedStamp.type === 'icon' ? 70 : 50;
+      setActiveShape({
+        type: 'stamp',
+        color,
+        lineWidth,
+        lineStyle: 'solid',
+        arrowStyle: 'single',
+        hatchType: 'diagonal',
+        stampData: { type: selectedStamp.type, val: selectedStamp.val, size },
+        x0: x,
+        y0: y,
+        x1: x,
+        y1: y,
       });
       return;
     }
@@ -311,8 +475,14 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     setIsDrawing(true);
     setStartPos({ x, y });
     if (mode === 'pen') {
-      ctx?.beginPath();
-      ctx?.moveTo(x, y);
+      if (!ctx) return;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = color;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      applyLineDash(ctx, lineStyle, lineWidth);
     }
   };
 
@@ -321,130 +491,166 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     e.preventDefault();
     const { x, y } = getCoords(e);
 
-    if (mode !== 'pen') {
-      const lastState = history[history.length - 1];
-      if (lastState) ctx.putImageData(lastState, 0, 0);
-    }
+    if (mode === 'pen') {
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    } else {
+      // プレビュー描画（直前履歴を復元して描く）
+      const last = history[history.length - 1];
+      if (last) ctx.putImageData(last, 0, 0);
 
-    ctx.lineWidth = lineWidth;
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    switch (mode) {
-      case 'pen':
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        break;
-      case 'line':
-        ctx.beginPath();
-        ctx.moveTo(startPos.x, startPos.y);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        break;
-      case 'arrow':
-        drawArrow(ctx, startPos.x, startPos.y, x, y);
-        break;
-      case 'rect':
-        ctx.beginPath();
-        ctx.rect(startPos.x, startPos.y, x - startPos.x, y - startPos.y);
-        ctx.stroke();
-        break;
-      case 'circle':
-        ctx.beginPath();
-        const radius = Math.sqrt(Math.pow(x - startPos.x, 2) + Math.pow(y - startPos.y, 2));
-        ctx.arc(startPos.x, startPos.y, radius, 0, 2 * Math.PI);
-        ctx.stroke();
-        break;
-      case 'triangle':
-        ctx.beginPath();
-        ctx.moveTo(startPos.x + (x - startPos.x) / 2, startPos.y);
-        ctx.lineTo(x, y);
-        ctx.lineTo(startPos.x, y);
-        ctx.closePath();
-        ctx.stroke();
-        break;
-      case 'cross':
-        ctx.beginPath();
-        ctx.moveTo(startPos.x, startPos.y);
-        ctx.lineTo(x, y);
-        ctx.moveTo(x, startPos.y);
-        ctx.lineTo(startPos.x, y);
-        ctx.stroke();
-        break;
-      case 'cloud':
-        drawCloud(ctx, startPos.x, startPos.y, x, y);
-        break;
-      case 'hatch':
-        drawHatching(ctx, startPos.x, startPos.y, x, y, hatchType);
-        break;
+      const previewShape: ActiveShape = {
+        type: mode,
+        color,
+        lineWidth,
+        lineStyle,
+        arrowStyle,
+        hatchType,
+        x0: startPos.x,
+        y0: startPos.y,
+        x1: x,
+        y1: y,
+      };
+      renderShape(ctx, previewShape);
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: any) => {
     if (!isDrawing || !ctx || !canvasRef.current) return;
     setIsDrawing(false);
-    if (mode === 'pen') ctx.closePath();
-    saveHistoryState(ctx, canvasRef.current);
-  };
+    const { x, y } = getCoords(e);
 
-  const drawArrow = (context: CanvasRenderingContext2D, fromX: number, fromY: number, toX: number, toY: number) => {
-    const headlen = 15 + lineWidth;
-    const dx = toX - fromX;
-    const dy = toY - fromY;
-    const angle = Math.atan2(dy, dx);
-    context.beginPath();
-    context.moveTo(fromX, fromY);
-    context.lineTo(toX, toY);
-    context.stroke();
-    context.beginPath();
-    context.moveTo(toX, toY);
-    context.lineTo(toX - headlen * Math.cos(angle - Math.PI / 6), toY - headlen * Math.sin(angle - Math.PI / 6));
-    context.lineTo(toX - headlen * Math.cos(angle + Math.PI / 6), toY - headlen * Math.sin(angle + Math.PI / 6));
-    context.fill();
-  };
-
-  // スタンプの確定焼き付け
-  const commitStamp = () => {
-    if (!activeStamp || !ctx || !canvasRef.current) return;
-
-    if (activeStamp.type === 'emoji') {
-      ctx.font = `${activeStamp.size}px Arial`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(activeStamp.val, activeStamp.x, activeStamp.y);
+    if (mode === 'pen') {
+      ctx.closePath();
       saveHistoryState(ctx, canvasRef.current);
-      setActiveStamp(null);
     } else {
-      // SVG アイコンをキャンバスに描画
-      const iconDef = CUSTOM_ICONS[activeStamp.val];
-      if (!iconDef) return;
-      const svgBlob = new Blob([iconDef.svg], { type: 'image/svg+xml;charset=utf-8' });
-      const URL = window.URL || window.webkitURL || window;
-      const blobURL = URL.createObjectURL(svgBlob);
-      const img = new Image();
-      img.onload = () => {
-        const half = activeStamp.size / 2;
-        ctx.drawImage(img, activeStamp.x - half, activeStamp.y - half, activeStamp.size, activeStamp.size);
-        URL.revokeObjectURL(blobURL);
-        saveHistoryState(ctx, canvasRef.current!);
-        setActiveStamp(null);
-      };
-      img.src = blobURL;
+      // 描画完了時にキャンバスを元の状態に戻し、activeShape に渡して位置調整モードにする
+      const last = history[history.length - 1];
+      if (last) ctx.putImageData(last, 0, 0);
+
+      // 極端に小さい場合は描画をキャンセル
+      if (Math.abs(x - startPos.x) < 4 && Math.abs(y - startPos.y) < 4) return;
+
+      setActiveShape({
+        type: mode,
+        color,
+        lineWidth,
+        lineStyle,
+        arrowStyle,
+        hatchType,
+        x0: startPos.x,
+        y0: startPos.y,
+        x1: x,
+        y1: y,
+      });
+    }
+  };
+
+  // 🌟 仮配置図形のドラッグ移動
+  const handleActiveShapeDragStart = (e: any) => {
+    e.stopPropagation();
+    setIsDraggingShape(true);
+    const { x, y } = getCoords(e);
+    setDragOffsetStart({ x, y });
+  };
+
+  const handleActiveShapeDragMove = (e: any) => {
+    if (!isDraggingShape || !activeShape) return;
+    e.preventDefault();
+    const { x, y } = getCoords(e);
+    const dx = x - dragOffsetStart.x;
+    const dy = y - dragOffsetStart.y;
+
+    setActiveShape({
+      ...activeShape,
+      x0: activeShape.x0 + dx,
+      y0: activeShape.y0 + dy,
+      x1: activeShape.x1 + dx,
+      y1: activeShape.y1 + dy,
+    });
+    setDragOffsetStart({ x, y });
+  };
+
+  const handleActiveShapeDragEnd = () => {
+    setIsDraggingShape(false);
+  };
+
+  // 🌟 仮配置図形をキャンバスに確定焼き付け
+  const commitActiveShape = () => {
+    if (!activeShape || !ctx || !canvasRef.current) return;
+
+    if (activeShape.type === 'stamp' && activeShape.stampData) {
+      const stamp = activeShape.stampData;
+      if (stamp.type === 'emoji') {
+        ctx.font = `${stamp.size}px Arial`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(stamp.val, activeShape.x0, activeShape.y0);
+        saveHistoryState(ctx, canvasRef.current);
+        setActiveShape(null);
+      } else {
+        const iconDef = CUSTOM_ICONS[stamp.val];
+        if (!iconDef) return;
+        const svgBlob = new Blob([iconDef.svg], { type: 'image/svg+xml;charset=utf-8' });
+        const URL = window.URL || window.webkitURL || window;
+        const blobURL = URL.createObjectURL(svgBlob);
+        const img = new Image();
+        img.onload = () => {
+          const half = stamp.size / 2;
+          ctx.drawImage(img, activeShape.x0 - half, activeShape.y0 - half, stamp.size, stamp.size);
+          URL.revokeObjectURL(blobURL);
+          saveHistoryState(ctx, canvasRef.current!);
+          setActiveShape(null);
+        };
+        img.src = blobURL;
+      }
+    } else {
+      renderShape(ctx, activeShape);
+      saveHistoryState(ctx, canvasRef.current);
+      setActiveShape(null);
     }
   };
 
   const handleSave = () => {
+    if (activeShape) commitActiveShape();
     if (canvasRef.current) onSave(canvasRef.current.toDataURL('image/png'));
   };
+
+  // バウンディングボックスの計算
+  const getBounds = () => {
+    if (!activeShape) return null;
+    if (activeShape.type === 'stamp' && activeShape.stampData) {
+      const s = activeShape.stampData.size;
+      return {
+        left: activeShape.x0 - s / 2,
+        top: activeShape.y0 - s / 2,
+        width: s,
+        height: s,
+      };
+    }
+    const minX = Math.min(activeShape.x0, activeShape.x1);
+    const minY = Math.min(activeShape.y0, activeShape.y1);
+    const maxX = Math.max(activeShape.x0, activeShape.x1);
+    const maxY = Math.max(activeShape.y0, activeShape.y1);
+    const pad = Math.max(10, activeShape.lineWidth * 2);
+    return {
+      left: minX - pad,
+      top: minY - pad,
+      width: Math.max(20, maxX - minX + pad * 2),
+      height: Math.max(20, maxY - minY + pad * 2),
+    };
+  };
+
+  const bounds = getBounds();
 
   return (
     <div className="fixed inset-0 z-50 bg-gray-950 text-white flex flex-col font-sans select-none">
       {/* ツールバー最上部 */}
       <div className="p-2.5 bg-gray-900 border-b border-gray-800 flex flex-wrap items-center gap-2.5 shadow-md">
         <button onClick={onCancel} className="px-3 py-1 bg-gray-800 rounded text-xs hover:bg-gray-700">✕ 閉じる</button>
-        <button onClick={undo} disabled={history.length <= 1} className="px-3 py-1 bg-gray-800 rounded text-xs hover:bg-gray-700 disabled:opacity-40">↩️ 戻す</button>
+        <button onClick={undo} disabled={history.length <= 1 && !activeShape} className="px-3 py-1 bg-gray-800 rounded text-xs hover:bg-gray-700 disabled:opacity-40">
+          ↩️ 戻す
+        </button>
 
         <div className="flex items-center gap-2 text-xs bg-gray-800 px-2 py-1 rounded">
           <span>🔍 ズーム:</span>
@@ -475,11 +681,40 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           <option value="circle">⭕ 丸</option>
           <option value="triangle">🔺 三角形</option>
           <option value="cross">❌ バツ</option>
-          <option value="cloud">☁️ 雲マーク（改訂雲）</option>
-          <option value="hatch">🏁 ハッチング（網掛け）</option>
+          <option value="cloud">☁️ 雲マーク</option>
+          <option value="hatch">🏁 ハッチング</option>
           <option value="stamp">💮 スタンプ・イラスト</option>
         </select>
 
+        {/* 線種切り替え（ペン・直線・四角・丸・三角・クロス・雲マークで有効） */}
+        {mode !== 'stamp' && mode !== 'hatch' && (
+          <select
+            value={lineStyle}
+            onChange={(e: any) => setLineStyle(e.target.value)}
+            className="bg-gray-800 text-xs px-2 py-1.5 rounded outline-none border border-gray-700"
+            title="線種スタイル"
+          >
+            <option value="solid">実線 ――</option>
+            <option value="dashed">破線 ╌╌</option>
+            <option value="dotted">点線 ┈┈</option>
+          </select>
+        )}
+
+        {/* 矢印スタイルの切り替え */}
+        {mode === 'arrow' && (
+          <select
+            value={arrowStyle}
+            onChange={(e: any) => setArrowStyle(e.target.value)}
+            className="bg-gray-800 text-xs px-2 py-1.5 rounded outline-none border border-gray-700"
+            title="矢印の形状"
+          >
+            <option value="single">片矢印 ➡️</option>
+            <option value="double">両矢印 ↔️</option>
+            <option value="dimension">寸法線 |⟷|</option>
+          </select>
+        )}
+
+        {/* ハッチング種別 */}
         {mode === 'hatch' && (
           <select
             value={hatchType}
@@ -527,15 +762,13 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         </div>
       </div>
 
-      {/* 🌟 Discord風のスタンプ・絵文字セレクターモーダル */}
+      {/* Discord風 絵文字・イラストパレット */}
       {showEmojiPicker && (
         <div className="absolute top-28 left-4 z-40 bg-gray-900 border border-gray-700 rounded-xl shadow-2xl p-3 w-80 max-w-[90vw] animate-in fade-in">
           <div className="flex items-center justify-between border-b border-gray-800 pb-2 mb-2">
             <span className="text-xs font-bold text-gray-300">スタンプを選択</span>
             <button onClick={() => setShowEmojiPicker(false)} className="text-gray-400 hover:text-white text-xs">✕</button>
           </div>
-
-          {/* カテゴリタブ */}
           <div className="flex gap-1 border-b border-gray-800 pb-1.5 mb-2 overflow-x-auto text-[11px]">
             {EMOJI_CATEGORIES.map((cat, idx) => (
               <button
@@ -549,8 +782,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
               </button>
             ))}
           </div>
-
-          {/* スタンプ一覧グリッド */}
           <div className="grid grid-cols-5 gap-2 max-h-56 overflow-y-auto p-1">
             {EMOJI_CATEGORIES[activeCategory].items.map((item, idx) => (
               <button
@@ -579,28 +810,39 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         </div>
       )}
 
-      {/* スタンプサイズ調整・確定バー */}
-      {activeStamp && (
-        <div className="absolute top-24 left-1/2 -translate-x-1/2 bg-blue-600/95 text-white px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-3 z-30">
-          <span className="text-xs font-bold">サイズ:</span>
-          <input
-            type="range"
-            min="20"
-            max="180"
-            value={activeStamp.size}
-            onChange={(e) => setActiveStamp({ ...activeStamp, size: Number(e.target.value) })}
-            className="w-28"
-          />
-          <button onClick={commitStamp} className="px-3 py-1 bg-white text-blue-700 font-bold text-xs rounded shadow">
-            確定
+      {/* 🌟 アプローチA: 仮配置図形の操作バー */}
+      {activeShape && (
+        <div className="absolute top-24 left-1/2 -translate-x-1/2 bg-blue-600/95 text-white px-4 py-2 rounded-xl shadow-2xl flex items-center gap-3 z-30 animate-in fade-in">
+          <span className="text-xs font-bold flex items-center gap-1">
+            <span>↕️</span> ドラッグで位置調整
+          </span>
+
+          {activeShape.type === 'stamp' && activeShape.stampData && (
+            <input
+              type="range"
+              min="20"
+              max="180"
+              value={activeShape.stampData.size}
+              onChange={(e) =>
+                setActiveShape({
+                  ...activeShape,
+                  stampData: { ...activeShape.stampData!, size: Number(e.target.value) },
+                })
+              }
+              className="w-24 ml-1"
+            />
+          )}
+
+          <button onClick={commitActiveShape} className="px-3 py-1 bg-white text-blue-700 font-bold text-xs rounded shadow hover:bg-gray-100 transition">
+            ✅ 確定
           </button>
-          <button onClick={() => setActiveStamp(null)} className="px-2 py-1 bg-red-500 text-xs rounded hover:bg-red-600">
+          <button onClick={() => setActiveShape(null)} className="px-2 py-1 bg-rose-600 text-xs rounded hover:bg-rose-700 transition">
             取消
           </button>
         </div>
       )}
 
-      {/* メイン描画キャンバス */}
+      {/* メイン描画キャンバスエリア */}
       <div className="flex-grow overflow-auto bg-gray-950 flex items-center justify-center relative touch-none">
         <div
           style={{
@@ -612,45 +854,83 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         >
           <canvas
             ref={canvasRef}
-            className={`bg-white touch-none ${mode === 'stamp' && !activeStamp ? 'cursor-crosshair' : 'cursor-default'}`}
+            className={`bg-white touch-none ${mode === 'stamp' && !activeShape ? 'cursor-crosshair' : 'cursor-default'}`}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerLeave={handlePointerUp}
           />
 
-          {/* 仮配置中のスタンプ（ドラッグで移動可能） */}
-          {activeStamp && (
+          {/* 🌟 仮配置図形のドラッグ用オーバーレイ */}
+          {activeShape && bounds && (
             <div
-              className="absolute select-none cursor-move"
+              className="absolute cursor-move border border-blue-400 bg-blue-500/10 rounded-sm"
               style={{
-                left: activeStamp.x,
-                top: activeStamp.y,
-                width: activeStamp.size,
-                height: activeStamp.size,
-                transform: 'translate(-50%, -50%)',
+                left: bounds.left,
+                top: bounds.top,
+                width: bounds.width,
+                height: bounds.height,
                 touchAction: 'none',
               }}
-              onPointerDown={(e) => { e.stopPropagation(); setIsDraggingStamp(true); }}
-              onPointerMove={(e) => {
-                if (!isDraggingStamp) return;
-                const { x, y } = getCoords(e);
-                setActiveStamp({ ...activeStamp, x, y });
-              }}
-              onPointerUp={() => setIsDraggingStamp(false)}
+              onPointerDown={handleActiveShapeDragStart}
+              onPointerMove={handleActiveShapeDragMove}
+              onPointerUp={handleActiveShapeDragEnd}
             >
-              {activeStamp.type === 'icon' ? (
-                <div
-                  className="w-full h-full drop-shadow-md pointer-events-none"
-                  dangerouslySetInnerHTML={{ __html: CUSTOM_ICONS[activeStamp.val]?.svg || '' }}
-                />
-              ) : (
-                <div
-                  className="w-full h-full flex items-center justify-center pointer-events-none drop-shadow-md"
-                  style={{ fontSize: `${activeStamp.size * 0.8}px` }}
-                >
-                  {activeStamp.val}
+              {/* スタンプ用の直接プレビュー表示 */}
+              {activeShape.type === 'stamp' && activeShape.stampData && (
+                <div className="w-full h-full flex items-center justify-center pointer-events-none">
+                  {activeShape.stampData.type === 'icon' ? (
+                    <div
+                      className="w-full h-full drop-shadow-md"
+                      dangerouslySetInnerHTML={{ __html: CUSTOM_ICONS[activeShape.stampData.val]?.svg || '' }}
+                    />
+                  ) : (
+                    <div className="text-center drop-shadow-md select-none" style={{ fontSize: `${activeShape.stampData.size * 0.8}px` }}>
+                      {activeShape.stampData.val}
+                    </div>
+                  )}
                 </div>
+              )}
+
+              {/* 図形用のSVGライブプレビュー */}
+              {activeShape.type !== 'stamp' && (
+                <svg className="w-full h-full pointer-events-none overflow-visible">
+                  {activeShape.type === 'line' && (
+                    <line
+                      x1={activeShape.x0 - bounds.left}
+                      y1={activeShape.y0 - bounds.top}
+                      x2={activeShape.x1 - bounds.left}
+                      y2={activeShape.y1 - bounds.top}
+                      stroke={activeShape.color}
+                      strokeWidth={activeShape.lineWidth}
+                      strokeDasharray={
+                        activeShape.lineStyle === 'dashed'
+                          ? `${activeShape.lineWidth * 3},${activeShape.lineWidth * 2}`
+                          : activeShape.lineStyle === 'dotted'
+                          ? `${activeShape.lineWidth},${activeShape.lineWidth * 1.5}`
+                          : undefined
+                      }
+                    />
+                  )}
+                  {activeShape.type === 'rect' && (
+                    <rect
+                      x={Math.min(activeShape.x0, activeShape.x1) - bounds.left}
+                      y={Math.min(activeShape.y0, activeShape.y1) - bounds.top}
+                      width={Math.abs(activeShape.x1 - activeShape.x0)}
+                      height={Math.abs(activeShape.y1 - activeShape.y0)}
+                      fill="none"
+                      stroke={activeShape.color}
+                      strokeWidth={activeShape.lineWidth}
+                      strokeDasharray={
+                        activeShape.lineStyle === 'dashed'
+                          ? `${activeShape.lineWidth * 3},${activeShape.lineWidth * 2}`
+                          : activeShape.lineStyle === 'dotted'
+                          ? `${activeShape.lineWidth},${activeShape.lineWidth * 1.5}`
+                          : undefined
+                      }
+                    />
+                  )}
+                </svg>
               )}
             </div>
           )}
