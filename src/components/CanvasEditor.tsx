@@ -63,7 +63,6 @@ const CUSTOM_ICONS: Record<string, { label: string; svg: string }> = {
   },
 };
 
-// 🌟 現場専用アイコン＋厳選スタンプ絵文字群（20個追加版）
 const EMOJI_CATEGORIES = [
   {
     name: '現場・保安',
@@ -116,7 +115,6 @@ const EMOJI_CATEGORIES = [
   },
 ];
 
-// 仮配置オブジェクトの型定義
 interface ActiveShape {
   type: 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp';
   color: string;
@@ -146,14 +144,12 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     'pen' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp'
   >('pen');
 
-  // 線種・矢印・ハッチング設定
   const [lineStyle, setLineStyle] = useState<'solid' | 'dashed' | 'dotted'>('solid');
   const [arrowStyle, setArrowStyle] = useState<'single' | 'double' | 'dimension'>('single');
   const [hatchType, setHatchType] = useState<'diagonal' | 'cross' | 'dots'>('diagonal');
   const [color, setColor] = useState('#ef4444');
   const [lineWidth, setLineWidth] = useState(3);
 
-  // スタンプ用
   const [selectedStamp, setSelectedStamp] = useState<{ type: 'emoji' | 'icon'; val: string }>({
     type: 'icon',
     val: 'cone',
@@ -161,17 +157,14 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [activeCategory, setActiveCategory] = useState(0);
 
-  // 履歴管理
   const [history, setHistory] = useState<ImageData[]>([]);
   const [isDrawing, setIsDrawing] = useState(false);
   const [startPos, setStartPos] = useState({ x: 0, y: 0 });
 
-  // 🌟 アプローチA: 描いた直後の仮配置図形
   const [activeShape, setActiveShape] = useState<ActiveShape | null>(null);
   const [isDraggingShape, setIsDraggingShape] = useState(false);
   const [dragOffsetStart, setDragOffsetStart] = useState({ x: 0, y: 0 });
 
-  // キャンバスの初期化
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -208,7 +201,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
 
   const undo = () => {
     if (activeShape) {
-      setActiveShape(null);
+      cancelActiveShape();
       return;
     }
     if (history.length <= 1) return;
@@ -231,7 +224,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     };
   };
 
-  // 線種ダッシュの設定
   const applyLineDash = (context: CanvasRenderingContext2D, style: 'solid' | 'dashed' | 'dotted', width: number) => {
     if (style === 'dashed') {
       context.setLineDash([width * 3, width * 2]);
@@ -242,7 +234,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     }
   };
 
-  // 矢印の汎用描画
+  // 矢印の描画
   const drawArrowShape = (
     context: CanvasRenderingContext2D,
     fromX: number,
@@ -257,13 +249,11 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     const dy = toY - fromY;
     const angle = Math.atan2(dy, dx);
 
-    // 主線
     context.beginPath();
     context.moveTo(fromX, fromY);
     context.lineTo(toX, toY);
     context.stroke();
 
-    // 矢尻（終点）
     context.beginPath();
     context.moveTo(toX, toY);
     context.lineTo(toX - headlen * Math.cos(angle - Math.PI / 6), toY - headlen * Math.sin(angle - Math.PI / 6));
@@ -271,7 +261,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     context.closePath();
     context.fill();
 
-    // 始点側
     if (type === 'double' || type === 'dimension') {
       context.beginPath();
       context.moveTo(fromX, fromY);
@@ -281,22 +270,19 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
       context.fill();
     }
 
-    // 寸法線ストッパー
     if (type === 'dimension') {
       const stopLen = 12 + width;
       const perpAngle = angle + Math.PI / 2;
       context.beginPath();
-      // 始点ストッパー
       context.moveTo(fromX + stopLen * Math.cos(perpAngle), fromY + stopLen * Math.sin(perpAngle));
       context.lineTo(fromX - stopLen * Math.cos(perpAngle), fromY - stopLen * Math.sin(perpAngle));
-      // 終点ストッパー
       context.moveTo(toX + stopLen * Math.cos(perpAngle), toY + stopLen * Math.sin(perpAngle));
       context.lineTo(toX - stopLen * Math.cos(perpAngle), toY - stopLen * Math.sin(perpAngle));
       context.stroke();
     }
   };
 
-  // ふわふわ雲マーク
+  // ☁️ 雲マーク（時計回りの完全閉パス・滑らかなベジェ曲線）
   const drawCloudShape = (context: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) => {
     const minX = Math.min(x0, x1);
     const maxX = Math.max(x0, x1);
@@ -312,14 +298,20 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     const stepsY = Math.max(1, Math.round(h / stepSize));
     const stepY = h / stepsY;
 
+    // 時計回りに連続するポイントを生成
     const pts: { x: number; y: number }[] = [];
+    // 1. 上辺 (左 -> 右)
     for (let i = 0; i < stepsX; i++) pts.push({ x: minX + i * stepX, y: minY });
+    // 2. 右辺 (上 -> 下)
     for (let i = 0; i < stepsY; i++) pts.push({ x: maxX, y: minY + i * stepY });
-    for (let i = stepsX - 1; i >= 0; i--) pts.push({ x: maxX - i * stepX, y: maxY });
-    for (let i = stepsY - 1; i >= 0; i--) pts.push({ x: minX, y: maxY - i * stepY });
+    // 3. 下辺 (右 -> 左)
+    for (let i = 0; i < stepsX; i++) pts.push({ x: maxX - i * stepX, y: maxY });
+    // 4. 左辺 (下 -> 上)
+    for (let i = 0; i < stepsY; i++) pts.push({ x: minX, y: maxY - i * stepY });
 
     context.beginPath();
     context.moveTo(pts[0].x, pts[0].y);
+
     for (let i = 0; i < pts.length; i++) {
       const p1 = pts[i];
       const p2 = pts[(i + 1) % pts.length];
@@ -327,10 +319,13 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
       const dy = p2.y - p1.y;
       const dist = Math.sqrt(dx * dx + dy * dy);
       if (dist === 0) continue;
+
+      // 外向き法線ベクトル（時計回りの進行方向に対して左側外向き）
       const nx = dy / dist;
       const ny = -dx / dist;
       const mx = (p1.x + p2.x) / 2;
       const my = (p1.y + p2.y) / 2;
+
       const bulge = dist * 0.65;
       context.quadraticCurveTo(mx + nx * bulge, my + ny * bulge, p2.x, p2.y);
     }
@@ -449,7 +444,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     []
   );
 
-  // マウス/タッチ操作ハンドラ
+  // マウス/タッチ開始
   const handlePointerDown = (e: any) => {
     if (activeShape) return;
     const { x, y } = getCoords(e);
@@ -486,6 +481,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     }
   };
 
+  // ドラッグ中（描画中プレビュー）
   const handlePointerMove = (e: any) => {
     if (!isDrawing || !ctx || !canvasRef.current) return;
     e.preventDefault();
@@ -495,7 +491,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
       ctx.lineTo(x, y);
       ctx.stroke();
     } else {
-      // プレビュー描画（直前履歴を復元して描く）
       const last = history[history.length - 1];
       if (last) ctx.putImageData(last, 0, 0);
 
@@ -515,6 +510,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     }
   };
 
+  // 指を離した時（アプローチA：仮配置モードへ移行）
   const handlePointerUp = (e: any) => {
     if (!isDrawing || !ctx || !canvasRef.current) return;
     setIsDrawing(false);
@@ -524,14 +520,13 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
       ctx.closePath();
       saveHistoryState(ctx, canvasRef.current);
     } else {
-      // 描画完了時にキャンバスを元の状態に戻し、activeShape に渡して位置調整モードにする
-      const last = history[history.length - 1];
-      if (last) ctx.putImageData(last, 0, 0);
+      if (Math.abs(x - startPos.x) < 5 && Math.abs(y - startPos.y) < 5) {
+        const last = history[history.length - 1];
+        if (last) ctx.putImageData(last, 0, 0);
+        return;
+      }
 
-      // 極端に小さい場合は描画をキャンセル
-      if (Math.abs(x - startPos.x) < 4 && Math.abs(y - startPos.y) < 4) return;
-
-      setActiveShape({
+      const newShape: ActiveShape = {
         type: mode,
         color,
         lineWidth,
@@ -542,11 +537,17 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         y0: startPos.y,
         x1: x,
         y1: y,
-      });
+      };
+
+      setActiveShape(newShape);
+      // Canvas 上にプレビューを保持
+      const last = history[history.length - 1];
+      if (last) ctx.putImageData(last, 0, 0);
+      renderShape(ctx, newShape);
     }
   };
 
-  // 🌟 仮配置図形のドラッグ移動
+  // 仮配置図形のドラッグ移動
   const handleActiveShapeDragStart = (e: any) => {
     e.stopPropagation();
     setIsDraggingShape(true);
@@ -555,27 +556,36 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
   };
 
   const handleActiveShapeDragMove = (e: any) => {
-    if (!isDraggingShape || !activeShape) return;
+    if (!isDraggingShape || !activeShape || !ctx) return;
     e.preventDefault();
     const { x, y } = getCoords(e);
     const dx = x - dragOffsetStart.x;
     const dy = y - dragOffsetStart.y;
 
-    setActiveShape({
+    const updatedShape: ActiveShape = {
       ...activeShape,
       x0: activeShape.x0 + dx,
       y0: activeShape.y0 + dy,
       x1: activeShape.x1 + dx,
       y1: activeShape.y1 + dy,
-    });
+    };
+
+    setActiveShape(updatedShape);
     setDragOffsetStart({ x, y });
+
+    // Canvas 上のプレビューをリアルタイム再描画
+    if (updatedShape.type !== 'stamp') {
+      const last = history[history.length - 1];
+      if (last) ctx.putImageData(last, 0, 0);
+      renderShape(ctx, updatedShape);
+    }
   };
 
   const handleActiveShapeDragEnd = () => {
     setIsDraggingShape(false);
   };
 
-  // 🌟 仮配置図形をキャンバスに確定焼き付け
+  // 確定してキャンバスに焼き付ける
   const commitActiveShape = () => {
     if (!activeShape || !ctx || !canvasRef.current) return;
 
@@ -605,10 +615,20 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         img.src = blobURL;
       }
     } else {
+      const last = history[history.length - 1];
+      if (last) ctx.putImageData(last, 0, 0);
       renderShape(ctx, activeShape);
       saveHistoryState(ctx, canvasRef.current);
       setActiveShape(null);
     }
+  };
+
+  // 取消して元に戻す
+  const cancelActiveShape = () => {
+    if (!ctx) return;
+    const last = history[history.length - 1];
+    if (last) ctx.putImageData(last, 0, 0);
+    setActiveShape(null);
   };
 
   const handleSave = () => {
@@ -632,12 +652,12 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     const minY = Math.min(activeShape.y0, activeShape.y1);
     const maxX = Math.max(activeShape.x0, activeShape.x1);
     const maxY = Math.max(activeShape.y0, activeShape.y1);
-    const pad = Math.max(10, activeShape.lineWidth * 2);
+    const pad = Math.max(12, activeShape.lineWidth * 2);
     return {
       left: minX - pad,
       top: minY - pad,
-      width: Math.max(20, maxX - minX + pad * 2),
-      height: Math.max(20, maxY - minY + pad * 2),
+      width: Math.max(24, maxX - minX + pad * 2),
+      height: Math.max(24, maxY - minY + pad * 2),
     };
   };
 
@@ -669,6 +689,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         <select
           value={mode}
           onChange={(e: any) => {
+            if (activeShape) commitActiveShape();
             setMode(e.target.value);
             if (e.target.value === 'stamp') setShowEmojiPicker(true);
           }}
@@ -686,13 +707,11 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           <option value="stamp">💮 スタンプ・イラスト</option>
         </select>
 
-        {/* 線種切り替え（ペン・直線・四角・丸・三角・クロス・雲マークで有効） */}
         {mode !== 'stamp' && mode !== 'hatch' && (
           <select
             value={lineStyle}
             onChange={(e: any) => setLineStyle(e.target.value)}
             className="bg-gray-800 text-xs px-2 py-1.5 rounded outline-none border border-gray-700"
-            title="線種スタイル"
           >
             <option value="solid">実線 ――</option>
             <option value="dashed">破線 ╌╌</option>
@@ -700,13 +719,11 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           </select>
         )}
 
-        {/* 矢印スタイルの切り替え */}
         {mode === 'arrow' && (
           <select
             value={arrowStyle}
             onChange={(e: any) => setArrowStyle(e.target.value)}
             className="bg-gray-800 text-xs px-2 py-1.5 rounded outline-none border border-gray-700"
-            title="矢印の形状"
           >
             <option value="single">片矢印 ➡️</option>
             <option value="double">両矢印 ↔️</option>
@@ -714,7 +731,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           </select>
         )}
 
-        {/* ハッチング種別 */}
         {mode === 'hatch' && (
           <select
             value={hatchType}
@@ -810,7 +826,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         </div>
       )}
 
-      {/* 🌟 アプローチA: 仮配置図形の操作バー */}
+      {/* 仮配置図形の操作バー */}
       {activeShape && (
         <div className="absolute top-24 left-1/2 -translate-x-1/2 bg-blue-600/95 text-white px-4 py-2 rounded-xl shadow-2xl flex items-center gap-3 z-30 animate-in fade-in">
           <span className="text-xs font-bold flex items-center gap-1">
@@ -836,7 +852,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           <button onClick={commitActiveShape} className="px-3 py-1 bg-white text-blue-700 font-bold text-xs rounded shadow hover:bg-gray-100 transition">
             ✅ 確定
           </button>
-          <button onClick={() => setActiveShape(null)} className="px-2 py-1 bg-rose-600 text-xs rounded hover:bg-rose-700 transition">
+          <button onClick={cancelActiveShape} className="px-2 py-1 bg-rose-600 text-xs rounded hover:bg-rose-700 transition">
             取消
           </button>
         </div>
@@ -861,10 +877,10 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
             onPointerLeave={handlePointerUp}
           />
 
-          {/* 🌟 仮配置図形のドラッグ用オーバーレイ */}
+          {/* 仮配置図形のドラッグ用オーバーレイ */}
           {activeShape && bounds && (
             <div
-              className="absolute cursor-move border border-blue-400 bg-blue-500/10 rounded-sm"
+              className="absolute cursor-move border-2 border-dashed border-blue-500 bg-blue-500/10 rounded-sm"
               style={{
                 left: bounds.left,
                 top: bounds.top,
@@ -876,7 +892,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
               onPointerMove={handleActiveShapeDragMove}
               onPointerUp={handleActiveShapeDragEnd}
             >
-              {/* スタンプ用の直接プレビュー表示 */}
               {activeShape.type === 'stamp' && activeShape.stampData && (
                 <div className="w-full h-full flex items-center justify-center pointer-events-none">
                   {activeShape.stampData.type === 'icon' ? (
@@ -890,47 +905,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
                     </div>
                   )}
                 </div>
-              )}
-
-              {/* 図形用のSVGライブプレビュー */}
-              {activeShape.type !== 'stamp' && (
-                <svg className="w-full h-full pointer-events-none overflow-visible">
-                  {activeShape.type === 'line' && (
-                    <line
-                      x1={activeShape.x0 - bounds.left}
-                      y1={activeShape.y0 - bounds.top}
-                      x2={activeShape.x1 - bounds.left}
-                      y2={activeShape.y1 - bounds.top}
-                      stroke={activeShape.color}
-                      strokeWidth={activeShape.lineWidth}
-                      strokeDasharray={
-                        activeShape.lineStyle === 'dashed'
-                          ? `${activeShape.lineWidth * 3},${activeShape.lineWidth * 2}`
-                          : activeShape.lineStyle === 'dotted'
-                          ? `${activeShape.lineWidth},${activeShape.lineWidth * 1.5}`
-                          : undefined
-                      }
-                    />
-                  )}
-                  {activeShape.type === 'rect' && (
-                    <rect
-                      x={Math.min(activeShape.x0, activeShape.x1) - bounds.left}
-                      y={Math.min(activeShape.y0, activeShape.y1) - bounds.top}
-                      width={Math.abs(activeShape.x1 - activeShape.x0)}
-                      height={Math.abs(activeShape.y1 - activeShape.y0)}
-                      fill="none"
-                      stroke={activeShape.color}
-                      strokeWidth={activeShape.lineWidth}
-                      strokeDasharray={
-                        activeShape.lineStyle === 'dashed'
-                          ? `${activeShape.lineWidth * 3},${activeShape.lineWidth * 2}`
-                          : activeShape.lineStyle === 'dotted'
-                          ? `${activeShape.lineWidth},${activeShape.lineWidth * 1.5}`
-                          : undefined
-                      }
-                    />
-                  )}
-                </svg>
               )}
             </div>
           )}
