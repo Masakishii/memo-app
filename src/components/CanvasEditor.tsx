@@ -116,13 +116,15 @@ const EMOJI_CATEGORIES = [
 ];
 
 interface ActiveShape {
-  type: 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp';
+  type: 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp' | 'text';
   color: string;
   lineWidth: number;
   lineStyle: 'solid' | 'dashed' | 'dotted';
   arrowStyle: 'single' | 'double' | 'dimension';
   hatchType: 'diagonal' | 'cross' | 'dots';
+  rotation: number; // 角度（-180° 〜 180°）
   stampData?: { type: 'emoji' | 'icon'; val: string; size: number };
+  textData?: { text: string; fontSize: number };
   x0: number;
   y0: number;
   x1: number;
@@ -141,7 +143,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
 
   const [zoom, setZoom] = useState(1);
   const [mode, setMode] = useState<
-    'pen' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp'
+    'pen' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'cross' | 'cloud' | 'hatch' | 'stamp' | 'text'
   >('pen');
 
   const [lineStyle, setLineStyle] = useState<'solid' | 'dashed' | 'dotted'>('solid');
@@ -282,7 +284,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     }
   };
 
-  // ☁️ 雲マーク（時計回りの完全閉パス・滑らかなベジェ曲線）
+  // ☁️ 雲マーク
   const drawCloudShape = (context: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) => {
     const minX = Math.min(x0, x1);
     const maxX = Math.max(x0, x1);
@@ -298,16 +300,11 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     const stepsY = Math.max(1, Math.round(h / stepSize));
     const stepY = h / stepsY;
 
-    // 時計回りに連続するポイントを生成
     const pts: { x: number; y: number }[] = [];
-    // 1. 上辺 (左 -> 右)
     for (let i = 0; i < stepsX; i++) pts.push({ x: minX + i * stepX, y: minY });
-    // 2. 右辺 (上 -> 下)
     for (let i = 0; i < stepsY; i++) pts.push({ x: maxX, y: minY + i * stepY });
-    // 3. 下辺 (右 -> 左)
-    for (let i = 0; i < stepsX; i++) pts.push({ x: maxX - i * stepX, y: maxY });
-    // 4. 左辺 (下 -> 上)
-    for (let i = 0; i < stepsY; i++) pts.push({ x: minX, y: maxY - i * stepY });
+    for (let i = stepsX - 1; i >= 0; i--) pts.push({ x: maxX - i * stepX, y: maxY });
+    for (let i = stepsY - 1; i >= 0; i--) pts.push({ x: minX, y: maxY - i * stepY });
 
     context.beginPath();
     context.moveTo(pts[0].x, pts[0].y);
@@ -320,7 +317,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
       const dist = Math.sqrt(dx * dx + dy * dy);
       if (dist === 0) continue;
 
-      // 外向き法線ベクトル（時計回りの進行方向に対して左側外向き）
       const nx = dy / dist;
       const ny = -dx / dist;
       const mx = (p1.x + p2.x) / 2;
@@ -449,6 +445,26 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     if (activeShape) return;
     const { x, y } = getCoords(e);
 
+    // 🔤 文字入力の仮配置
+    if (mode === 'text') {
+      setActiveShape({
+        type: 'text',
+        color,
+        lineWidth,
+        lineStyle: 'solid',
+        arrowStyle: 'single',
+        hatchType: 'diagonal',
+        rotation: 0,
+        textData: { text: 'メモ入力', fontSize: 32 },
+        x0: x,
+        y0: y,
+        x1: x,
+        y1: y,
+      });
+      return;
+    }
+
+    // 💮 スタンプの仮配置
     if (mode === 'stamp') {
       const size = selectedStamp.type === 'icon' ? 70 : 50;
       setActiveShape({
@@ -458,6 +474,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         lineStyle: 'solid',
         arrowStyle: 'single',
         hatchType: 'diagonal',
+        rotation: 0,
         stampData: { type: selectedStamp.type, val: selectedStamp.val, size },
         x0: x,
         y0: y,
@@ -501,6 +518,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         lineStyle,
         arrowStyle,
         hatchType,
+        rotation: 0,
         x0: startPos.x,
         y0: startPos.y,
         x1: x,
@@ -533,6 +551,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         lineStyle,
         arrowStyle,
         hatchType,
+        rotation: 0,
         x0: startPos.x,
         y0: startPos.y,
         x1: x,
@@ -540,7 +559,6 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
       };
 
       setActiveShape(newShape);
-      // Canvas 上にプレビューを保持
       const last = history[history.length - 1];
       if (last) ctx.putImageData(last, 0, 0);
       renderShape(ctx, newShape);
@@ -573,8 +591,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     setActiveShape(updatedShape);
     setDragOffsetStart({ x, y });
 
-    // Canvas 上のプレビューをリアルタイム再描画
-    if (updatedShape.type !== 'stamp') {
+    if (updatedShape.type !== 'stamp' && updatedShape.type !== 'text') {
       const last = history[history.length - 1];
       if (last) ctx.putImageData(last, 0, 0);
       renderShape(ctx, updatedShape);
@@ -585,17 +602,53 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
     setIsDraggingShape(false);
   };
 
-  // 確定してキャンバスに焼き付ける
+  // 確定してキャンバスに焼き付ける（回転を適用）
   const commitActiveShape = () => {
     if (!activeShape || !ctx || !canvasRef.current) return;
 
+    // 🔤 文字の確定描画（白フチ取り付き＋回転）
+    if (activeShape.type === 'text' && activeShape.textData) {
+      const { text, fontSize } = activeShape.textData;
+      ctx.save();
+      ctx.translate(activeShape.x0, activeShape.y0);
+      ctx.rotate((activeShape.rotation * Math.PI) / 180);
+
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // 反対色のフチ取り（白文字なら黒フチ、その他は白フチ）
+      const outlineColor = activeShape.color.toLowerCase() === '#ffffff' ? '#000000' : '#ffffff';
+      ctx.strokeStyle = outlineColor;
+      ctx.lineWidth = Math.max(3, fontSize / 7);
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.strokeText(text, 0, 0);
+
+      // 文字本体
+      ctx.fillStyle = activeShape.color;
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+
+      saveHistoryState(ctx, canvasRef.current);
+      setActiveShape(null);
+      return;
+    }
+
+    // 💮 スタンプの確定描画（回転付き）
     if (activeShape.type === 'stamp' && activeShape.stampData) {
       const stamp = activeShape.stampData;
       if (stamp.type === 'emoji') {
+        ctx.save();
+        ctx.translate(activeShape.x0, activeShape.y0);
+        ctx.rotate((activeShape.rotation * Math.PI) / 180);
+
         ctx.font = `${stamp.size}px Arial`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(stamp.val, activeShape.x0, activeShape.y0);
+        ctx.fillText(stamp.val, 0, 0);
+        ctx.restore();
+
         saveHistoryState(ctx, canvasRef.current);
         setActiveShape(null);
       } else {
@@ -606,24 +659,30 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         const blobURL = URL.createObjectURL(svgBlob);
         const img = new Image();
         img.onload = () => {
+          ctx.save();
+          ctx.translate(activeShape.x0, activeShape.y0);
+          ctx.rotate((activeShape.rotation * Math.PI) / 180);
           const half = stamp.size / 2;
-          ctx.drawImage(img, activeShape.x0 - half, activeShape.y0 - half, stamp.size, stamp.size);
+          ctx.drawImage(img, -half, -half, stamp.size, stamp.size);
+          ctx.restore();
+
           URL.revokeObjectURL(blobURL);
           saveHistoryState(ctx, canvasRef.current!);
           setActiveShape(null);
         };
         img.src = blobURL;
       }
-    } else {
-      const last = history[history.length - 1];
-      if (last) ctx.putImageData(last, 0, 0);
-      renderShape(ctx, activeShape);
-      saveHistoryState(ctx, canvasRef.current);
-      setActiveShape(null);
+      return;
     }
+
+    // 通常図形
+    const last = history[history.length - 1];
+    if (last) ctx.putImageData(last, 0, 0);
+    renderShape(ctx, activeShape);
+    saveHistoryState(ctx, canvasRef.current);
+    setActiveShape(null);
   };
 
-  // 取消して元に戻す
   const cancelActiveShape = () => {
     if (!ctx) return;
     const last = history[history.length - 1];
@@ -696,6 +755,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           className="bg-gray-800 text-xs px-2 py-1.5 rounded outline-none border border-gray-700"
         >
           <option value="pen">✏️ ペン</option>
+          <option value="text">🔤 文字入力</option>
           <option value="line">📏 直線</option>
           <option value="arrow">↗️ 矢印</option>
           <option value="rect">🔲 四角形</option>
@@ -707,7 +767,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           <option value="stamp">💮 スタンプ・イラスト</option>
         </select>
 
-        {mode !== 'stamp' && mode !== 'hatch' && (
+        {mode !== 'stamp' && mode !== 'hatch' && mode !== 'text' && (
           <select
             value={lineStyle}
             onChange={(e: any) => setLineStyle(e.target.value)}
@@ -759,7 +819,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           </button>
         )}
 
-        {mode !== 'stamp' && (
+        {mode !== 'stamp' && mode !== 'text' && (
           <div className="flex items-center gap-1.5 bg-gray-800 px-2 py-1 rounded">
             <span>太さ:</span>
             <input type="range" min="1" max="18" value={lineWidth} onChange={(e) => setLineWidth(Number(e.target.value))} className="w-16" />
@@ -770,7 +830,10 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
           {['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#000000', '#ffffff'].map((c) => (
             <button
               key={c}
-              onClick={() => setColor(c)}
+              onClick={() => {
+                setColor(c);
+                if (activeShape) setActiveShape({ ...activeShape, color: c });
+              }}
               className={`w-5 h-5 rounded-full border ${color === c ? 'border-white scale-110' : 'border-transparent'}`}
               style={{ backgroundColor: c }}
             />
@@ -826,35 +889,104 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         </div>
       )}
 
-      {/* 仮配置図形の操作バー */}
+      {/* 🌟 仮配置操作バー（文字入力・サイズ・回転スライダー完備） */}
       {activeShape && (
-        <div className="absolute top-24 left-1/2 -translate-x-1/2 bg-blue-600/95 text-white px-4 py-2 rounded-xl shadow-2xl flex items-center gap-3 z-30 animate-in fade-in">
-          <span className="text-xs font-bold flex items-center gap-1">
-            <span>↕️</span> ドラッグで位置調整
-          </span>
-
-          {activeShape.type === 'stamp' && activeShape.stampData && (
+        <div className="absolute top-24 left-1/2 -translate-x-1/2 bg-gray-900/95 border border-blue-500/80 text-white px-4 py-2 rounded-xl shadow-2xl flex flex-wrap items-center gap-3 z-30 animate-in fade-in max-w-[95vw]">
+          {/* 文字入力の場合のインプット欄 */}
+          {activeShape.type === 'text' && activeShape.textData && (
             <input
-              type="range"
-              min="20"
-              max="180"
-              value={activeShape.stampData.size}
+              type="text"
+              value={activeShape.textData.text}
+              placeholder="文字を入力..."
               onChange={(e) =>
                 setActiveShape({
                   ...activeShape,
-                  stampData: { ...activeShape.stampData!, size: Number(e.target.value) },
+                  textData: { ...activeShape.textData!, text: e.target.value },
                 })
               }
-              className="w-24 ml-1"
+              className="bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs text-white outline-none focus:border-blue-400 w-32 sm:w-44"
             />
           )}
 
-          <button onClick={commitActiveShape} className="px-3 py-1 bg-white text-blue-700 font-bold text-xs rounded shadow hover:bg-gray-100 transition">
-            ✅ 確定
-          </button>
-          <button onClick={cancelActiveShape} className="px-2 py-1 bg-rose-600 text-xs rounded hover:bg-rose-700 transition">
-            取消
-          </button>
+          {/* サイズスライダー（文字 or スタンプ） */}
+          {activeShape.type === 'text' && activeShape.textData && (
+            <div className="flex items-center gap-1.5 text-xs text-gray-300">
+              <span>サイズ:</span>
+              <input
+                type="range"
+                min="16"
+                max="96"
+                value={activeShape.textData.fontSize}
+                onChange={(e) =>
+                  setActiveShape({
+                    ...activeShape,
+                    textData: { ...activeShape.textData!, fontSize: Number(e.target.value) },
+                  })
+                }
+                className="w-16"
+              />
+            </div>
+          )}
+
+          {activeShape.type === 'stamp' && activeShape.stampData && (
+            <div className="flex items-center gap-1.5 text-xs text-gray-300">
+              <span>サイズ:</span>
+              <input
+                type="range"
+                min="20"
+                max="180"
+                value={activeShape.stampData.size}
+                onChange={(e) =>
+                  setActiveShape({
+                    ...activeShape,
+                    stampData: { ...activeShape.stampData!, size: Number(e.target.value) },
+                  })
+                }
+                className="w-16"
+              />
+            </div>
+          )}
+
+          {/* 🔄 角度スライダー（文字またはスタンプ） */}
+          {(activeShape.type === 'text' || activeShape.type === 'stamp') && (
+            <div className="flex items-center gap-1.5 text-xs text-gray-300 border-l border-gray-700 pl-2">
+              <span>🔄 角度:</span>
+              <input
+                type="range"
+                min="-180"
+                max="180"
+                step="5"
+                value={activeShape.rotation}
+                onChange={(e) =>
+                  setActiveShape({
+                    ...activeShape,
+                    rotation: Number(e.target.value),
+                  })
+                }
+                className="w-20"
+              />
+              <span className="w-8 text-[11px] text-right font-mono">{activeShape.rotation}°</span>
+              {activeShape.rotation !== 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveShape({ ...activeShape, rotation: 0 })}
+                  className="text-[10px] bg-gray-800 hover:bg-gray-700 px-1.5 py-0.5 rounded text-gray-400 hover:text-white"
+                  title="角度リセット"
+                >
+                  0°
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5 ml-auto">
+            <button onClick={commitActiveShape} className="px-3 py-1 bg-blue-600 text-white font-bold text-xs rounded shadow hover:bg-blue-500 transition">
+              ✅ 確定
+            </button>
+            <button onClick={cancelActiveShape} className="px-2 py-1 bg-rose-600 text-xs rounded hover:bg-rose-700 transition">
+              取消
+            </button>
+          </div>
         </div>
       )}
 
@@ -870,15 +1002,81 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
         >
           <canvas
             ref={canvasRef}
-            className={`bg-white touch-none ${mode === 'stamp' && !activeShape ? 'cursor-crosshair' : 'cursor-default'}`}
+            className={`bg-white touch-none ${
+              (mode === 'stamp' || mode === 'text') && !activeShape ? 'cursor-crosshair' : 'cursor-default'
+            }`}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerLeave={handlePointerUp}
           />
 
-          {/* 仮配置図形のドラッグ用オーバーレイ */}
-          {activeShape && bounds && (
+          {/* 🔤 仮配置中のテキスト（回転スライダー連動） */}
+          {activeShape && activeShape.type === 'text' && activeShape.textData && (
+            <div
+              className="absolute cursor-move select-none flex items-center justify-center p-1.5 border-2 border-dashed border-blue-400 bg-blue-500/10 rounded shadow-sm"
+              style={{
+                left: activeShape.x0,
+                top: activeShape.y0,
+                transform: `translate(-50%, -50%) rotate(${activeShape.rotation}deg)`,
+                touchAction: 'none',
+              }}
+              onPointerDown={handleActiveShapeDragStart}
+              onPointerMove={handleActiveShapeDragMove}
+              onPointerUp={handleActiveShapeDragEnd}
+            >
+              <span
+                style={{
+                  fontSize: `${activeShape.textData.fontSize}px`,
+                  fontWeight: 'bold',
+                  color: activeShape.color,
+                  WebkitTextStroke: `${Math.max(2, activeShape.textData.fontSize / 7)}px ${
+                    activeShape.color.toLowerCase() === '#ffffff' ? '#000000' : '#ffffff'
+                  }`,
+                  paintOrder: 'stroke fill',
+                  whiteSpace: 'nowrap',
+                  lineHeight: 1,
+                }}
+              >
+                {activeShape.textData.text || '文字入力'}
+              </span>
+            </div>
+          )}
+
+          {/* 💮 仮配置中のスタンプ（回転スライダー連動） */}
+          {activeShape && activeShape.type === 'stamp' && activeShape.stampData && (
+            <div
+              className="absolute cursor-move select-none flex items-center justify-center border-2 border-dashed border-blue-400 bg-blue-500/10 rounded-sm"
+              style={{
+                left: activeShape.x0,
+                top: activeShape.y0,
+                width: activeShape.stampData.size,
+                height: activeShape.stampData.size,
+                transform: `translate(-50%, -50%) rotate(${activeShape.rotation}deg)`,
+                touchAction: 'none',
+              }}
+              onPointerDown={handleActiveShapeDragStart}
+              onPointerMove={handleActiveShapeDragMove}
+              onPointerUp={handleActiveShapeDragEnd}
+            >
+              {activeShape.stampData.type === 'icon' ? (
+                <div
+                  className="w-full h-full drop-shadow-md pointer-events-none"
+                  dangerouslySetInnerHTML={{ __html: CUSTOM_ICONS[activeShape.stampData.val]?.svg || '' }}
+                />
+              ) : (
+                <div
+                  className="text-center drop-shadow-md select-none pointer-events-none"
+                  style={{ fontSize: `${activeShape.stampData.size * 0.8}px` }}
+                >
+                  {activeShape.stampData.val}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 通常図形（雲マーク・四角形等）の仮配置オーバーレイ */}
+          {activeShape && activeShape.type !== 'stamp' && activeShape.type !== 'text' && bounds && (
             <div
               className="absolute cursor-move border-2 border-dashed border-blue-500 bg-blue-500/10 rounded-sm"
               style={{
@@ -891,22 +1089,7 @@ export default function CanvasEditor({ baseImage, onSave, onCancel }: Props) {
               onPointerDown={handleActiveShapeDragStart}
               onPointerMove={handleActiveShapeDragMove}
               onPointerUp={handleActiveShapeDragEnd}
-            >
-              {activeShape.type === 'stamp' && activeShape.stampData && (
-                <div className="w-full h-full flex items-center justify-center pointer-events-none">
-                  {activeShape.stampData.type === 'icon' ? (
-                    <div
-                      className="w-full h-full drop-shadow-md"
-                      dangerouslySetInnerHTML={{ __html: CUSTOM_ICONS[activeShape.stampData.val]?.svg || '' }}
-                    />
-                  ) : (
-                    <div className="text-center drop-shadow-md select-none" style={{ fontSize: `${activeShape.stampData.size * 0.8}px` }}>
-                      {activeShape.stampData.val}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            />
           )}
         </div>
       </div>
