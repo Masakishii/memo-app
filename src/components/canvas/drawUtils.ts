@@ -82,11 +82,17 @@ export const drawCloudShape = (
   const stepsY = Math.max(1, Math.round(h / stepSize));
   const stepY = h / stepsY;
 
+  // 時計回りに完全一周する連続ポイントを生成
   const pts: { x: number; y: number }[] = [];
+
+  // 1. 上辺 (左上 -> 右上)
   for (let i = 0; i < stepsX; i++) pts.push({ x: minX + i * stepX, y: minY });
-  for (let i = 0; i < stepsY; i++) pts.push({ x: maxX, y: minY + i * stepY });
-  for (let i = stepsX - 1; i >= 0; i--) pts.push({ x: maxX - i * stepX, y: maxY });
-  for (let i = stepsY - 1; i >= 0; i--) pts.push({ x: minX, y: maxY - i * stepY });
+  // 2. 右辺 (右上 -> 右下)
+  for (let j = 0; j < stepsY; j++) pts.push({ x: maxX, y: minY + j * stepY });
+  // 3. 下辺 (右下 -> 左下) ※ここをゼロからの減算に修正
+  for (let i = 0; i < stepsX; i++) pts.push({ x: maxX - i * stepX, y: maxY });
+  // 4. 左辺 (左下 -> 左上) ※ここをゼロからの減算に修正
+  for (let j = 0; j < stepsY; j++) pts.push({ x: minX, y: maxY - j * stepY });
 
   context.beginPath();
   context.moveTo(pts[0].x, pts[0].y);
@@ -99,12 +105,14 @@ export const drawCloudShape = (
     const dist = Math.sqrt(dx * dx + dy * dy);
     if (dist === 0) continue;
 
+    // 時計回りの進行方向に対して左側（外向き）の法線ベクトル
     const nx = dy / dist;
     const ny = -dx / dist;
     const mx = (p1.x + p2.x) / 2;
     const my = (p1.y + p2.y) / 2;
 
-    const bulge = dist * 0.65;
+    // 外向きに自然に膨らむ丸み（モコモコ感）
+    const bulge = dist * 0.55;
     context.quadraticCurveTo(mx + nx * bulge, my + ny * bulge, p2.x, p2.y);
   }
   context.closePath();
