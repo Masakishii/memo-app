@@ -4,9 +4,9 @@ interface DiscordSendParams {
   content?: string;
   base64Image?: string | null;
   csvData?: string | null;
+  customWebhookUrl?: string;
 }
 
-// Cloudflare Workers 上で Buffer を使わず安全にバイナリ変換するヘルパー
 function base64ToUint8Array(base64Data: string): Uint8Array {
   const binaryStr = atob(base64Data);
   const bytes = new Uint8Array(binaryStr.length);
@@ -17,8 +17,13 @@ function base64ToUint8Array(base64Data: string): Uint8Array {
 }
 
 // 1. 通常の Discord 送信（動的タイトル・アイコン・時刻付き）
-export async function sendToDiscord({ content, base64Image, csvData }: DiscordSendParams) {
-  const webhookUrl = (process.env.DISCORD_WEBHOOK_URL || '').trim();
+export async function sendToDiscord({
+  content,
+  base64Image,
+  csvData,
+  customWebhookUrl,
+}: DiscordSendParams) {
+  const webhookUrl = (customWebhookUrl || process.env.DISCORD_WEBHOOK_URL || '').trim();
   if (!webhookUrl) return {};
 
   try {
@@ -77,10 +82,12 @@ export async function sendToDiscord({ content, base64Image, csvData }: DiscordSe
     if (!res.ok) throw new Error(`Discord API error: ${res.statusText}`);
     const result = await res.json();
 
-    const imageAttachment = result.attachments?.find((a: { filename?: string }) => a.filename === 'memo-image.png');
+    const imageAttachment = result.attachments?.find(
+      (a: { filename?: string }) => a.filename === 'memo-image.png'
+    );
     return {
       messageId: result.id,
-      attachmentUrl: imageAttachment ? imageAttachment.url : (result.attachments?.[0]?.url || null),
+      attachmentUrl: imageAttachment ? imageAttachment.url : result.attachments?.[0]?.url || null,
     };
   } catch (error) {
     console.error('Discord 送信失敗:', error);
@@ -88,10 +95,10 @@ export async function sendToDiscord({ content, base64Image, csvData }: DiscordSe
   }
 }
 
-async function addTodoistTasks(todos: string[]) {
-  const token = (process.env.TODOIST_API_TOKEN || '').trim();
+async function addTodoistTasks(todos: string[], customTodoistToken?: string) {
+  const token = (customTodoistToken || process.env.TODOIST_API_TOKEN || '').trim();
   if (!token) {
-    console.error('❌ Todoist エラー: TODOIST_API_TOKEN が環境変数から読み取れません。');
+    console.warn('TODOIST_API_TOKEN が未設定のため Todoist 自動登録をスキップします');
     return false;
   }
 
@@ -121,13 +128,12 @@ async function addTodoistTasks(todos: string[]) {
   return successCount > 0;
 }
 
-export async function sendAiAnalysisToDiscord(analysis: AnalysisResult) {
-  const webhookUrl = (process.env.DISCORD_WEBHOOK_URL || '').trim();
-  if (!webhookUrl) return;
-
-  const fields = [
-    { name: '🏷️ 分類', value: analysis.category || '未分類', inline: true },
-  ];
+export async function sendAiAnalysisToDiscord(
+  analysis: AnalysisResult,
+  options?: { customWebhookUrl?: string; customTodoistToken?: string }
+) {
+  const webhookUrl = (options?.customWebhookUrl || process.env.DISCORD_WEBHOOK_URL || '').trim();
+  const fields = [{ name: '🏷️ 分類', value: analysis.category || '未分類', inline: true }];
 
   if (analysis.tags && analysis.tags.length > 0) {
     fields.push({
@@ -153,13 +159,15 @@ export async function sendAiAnalysisToDiscord(analysis: AnalysisResult) {
   }
 
   if (analysis.todos && analysis.todos.length > 0) {
-    const isTodoistAdded = await addTodoistTasks(analysis.todos);
+    const isTodoistAdded = await addTodoistTasks(analysis.todos, options?.customTodoistToken);
     fields.push({
       name: `📋 ToDo / 確認事項 ${isTodoistAdded ? '✅ Todoist自動登録済' : '⚠️ Todoist未登録'}`,
       value: analysis.todos.map((t) => `・[ ] ${t}`).join('\n'),
       inline: false,
     });
   }
+
+  if (!webhookUrl) return;
 
   if (analysis.summary) {
     fields.push({

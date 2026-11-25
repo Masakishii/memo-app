@@ -2,23 +2,36 @@ import { NextRequest, NextResponse } from 'next/server';
 import { analyzeMemo } from '@/lib/gemini';
 import { sendToDiscord, sendAiAnalysisToDiscord } from '@/lib/discord';
 
-const DEFAULT_SYNC_URL = 'https://genba-sync.thanksadd.workers.dev';
-
-function getSyncConfig(request: NextRequest) {
-  const apiUrl = (process.env.GENBA_SYNC_URL || DEFAULT_SYNC_URL).replace(/\/+$/, '');
+function getRequestConfig(request: NextRequest) {
   const url = new URL(request.url);
+  const apiUrl = (
+    request.headers.get('X-Sync-Url') ||
+    process.env.GENBA_SYNC_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+
   const siteKey = (
     request.headers.get('X-Site-Key') ||
     url.searchParams.get('site_key') ||
     process.env.GENBA_SITE_KEY ||
-    'site_demo_2026'
+    'private_main_2026'
   ).trim();
-  const siteName = (process.env.GENBA_SITE_NAME || 'LogMemo 現場メモ').trim();
-  return { apiUrl, siteKey, siteName };
+
+  const siteName = decodeURIComponent(
+    request.headers.get('X-Site-Name') || process.env.GENBA_SITE_NAME || 'プライベート・個人メモ'
+  ).trim();
+
+  const discordWebhookUrl = (request.headers.get('X-Discord-Webhook') || '').trim();
+  const todoistToken = (request.headers.get('X-Todoist-Token') || '').trim();
+  const geminiApiKey = (request.headers.get('X-Gemini-Key') || '').trim();
+
+  return { apiUrl, siteKey, siteName, discordWebhookUrl, todoistToken, geminiApiKey };
 }
 
-// 現場キーが共通サーバー側に未登録だった場合の自動登録ヘルパー
 async function ensureSiteRegistered(apiUrl: string, siteKey: string, siteName: string) {
+  if (!apiUrl) return;
   try {
     await fetch(`${apiUrl}/api/sites/register`, {
       method: 'POST',
@@ -30,13 +43,16 @@ async function ensureSiteRegistered(apiUrl: string, siteKey: string, siteName: s
       }),
     });
   } catch {
-    // ネットワークエラー時は呼び出し元でハンドリング
+    // ignore
   }
 }
 
-// 1. メモ履歴一覧の取得（GET /api/notes -> Cloudflare D1）
 export async function GET(request: NextRequest) {
-  const { apiUrl, siteKey, siteName } = getSyncConfig(request);
+  const { apiUrl, siteKey, siteName } = getRequestConfig(request);
+
+  if (!apiUrl) {
+    return NextResponse.json([]);
+  }
 
   try {
     let res = await fetch(`${apiUrl}/api/notes`, {
@@ -70,9 +86,9 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// 2. 新規メモ・CSV表・描画画像の保存（POST /api/notes -> Cloudflare D1/R2 + Discord + Gemini）
 export async function POST(request: NextRequest) {
-  const { apiUrl, siteKey, siteName } = getSyncConfig(request);
+  const { apiUrl, siteKey, siteName, discordWebhookUrl, todoistToken, geminiApiKey } =
+    getRequestConfig(request);
 
   try {
     const body = await request.json();
@@ -80,25 +96,23 @@ export async function POST(request: NextRequest) {
     const rawImage = String(body.image ?? body.image_url ?? '');
     const csvDataText = String(body.csvData ?? body.csv_data ?? '');
 
-    const payload = JSON.stringify({
-      content: contentText,
-      image: rawImage,
-      csvData: csvDataText,
-    });
+    let savedNote: Record<string, unknown> = {
+      id: `local_${Date.now()}`,
+      content: contentText || '（画像/表のみ）',
+      image_url: rawImage || null,
+      csv_data: csvDataText || null,
+      created_at: new Date().toISOString(),
+    };
 
-    // ① Cloudflare D1 / R2 へ保存
-    let res = await fetch(`${apiUrl}/api/notes`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Site-Key': siteKey,
-      },
-      body: payload,
-    });
+    // ① Cloudflare 同期サーバーURLが入力されている場合のみ D1 / R2 へ保存
+    if (apiUrl) {
+      const payload = JSON.stringify({
+        content: contentText,
+        image: rawImage,
+        csvData: csvDataText,
+      });
 
-    if (res.status === 403) {
-      await ensureSiteRegistered(apiUrl, siteKey, siteName);
-      res = await fetch(`${apiUrl}/api/notes`, {
+      let res = await fetch(`${apiUrl}/api/notes`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -106,38 +120,57 @@ export async function POST(request: NextRequest) {
         },
         body: payload,
       });
+
+      if (res.status === 403) {
+        await ensureSiteRegistered(apiUrl, siteKey, siteName);
+        res = await fetch(`${apiUrl}/api/notes`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Site-Key': siteKey,
+          },
+          body: payload,
+        });
+      }
+
+      const data = await res.json();
+      if (!res.ok || data?.ok === false) {
+        return NextResponse.json(
+          { error: data?.error || 'メモの保存に失敗しました' },
+          { status: res.status || 500 }
+        );
+      }
+      savedNote = data;
     }
 
-    const data = await res.json();
-    if (!res.ok || data?.ok === false) {
-      return NextResponse.json(
-        { error: data?.error || 'メモの保存に失敗しました' },
-        { status: res.status || 500 }
-      );
-    }
-
-    // ② Discord Webhook へ画像・CSV付きで送信
+    // ② Discord Webhook へ画像・CSV付きで送信（ブラウザ入力URL優先）
     await sendToDiscord({
       content: contentText,
       base64Image: rawImage.startsWith('data:') ? rawImage : null,
       csvData: csvDataText || null,
+      customWebhookUrl: discordWebhookUrl,
     });
 
-    // ③ Gemini AI 解析 ＆ Todoist 自動登録 ＆ カレンダーリンク通知
+    // ③ Gemini AI 解析 ＆ Todoist 自動登録 ＆ カレンダーリンク通知（ブラウザ入力キー優先）
     const aiContent = csvDataText
       ? `${contentText}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvDataText}`
       : contentText;
 
     const analysis = await analyzeMemo(
       aiContent,
-      rawImage.startsWith('data:') ? rawImage : null
+      rawImage.startsWith('data:') ? rawImage : null,
+      geminiApiKey
     );
     if (analysis) {
-      await sendAiAnalysisToDiscord(analysis);
+      await sendAiAnalysisToDiscord(analysis, {
+        customWebhookUrl: discordWebhookUrl,
+        customTodoistToken: todoistToken,
+      });
     }
 
     return NextResponse.json({
-      ...data,
+      ...savedNote,
+      cloudSynced: !!apiUrl,
       aiAnalyzed: !!analysis,
     });
   } catch (err: unknown) {
@@ -146,14 +179,17 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// 3. メモの削除（DELETE /api/notes?id=xxx -> Cloudflare D1）
 export async function DELETE(request: NextRequest) {
-  const { apiUrl, siteKey } = getSyncConfig(request);
+  const { apiUrl, siteKey } = getRequestConfig(request);
   const { searchParams } = new URL(request.url);
   const id = (searchParams.get('id') || '').trim();
 
   if (!id) {
     return NextResponse.json({ error: '削除対象のIDが指定されていません' }, { status: 400 });
+  }
+
+  if (!apiUrl) {
+    return NextResponse.json({ ok: true, deleted: id });
   }
 
   try {

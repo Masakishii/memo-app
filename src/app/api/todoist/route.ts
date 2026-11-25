@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-const DEFAULT_SYNC_URL = 'https://genba-sync.thanksadd.workers.dev';
 const TODOIST_API_BASE = 'https://api.todoist.com/api/v1/tasks';
 
 function getTodoistConfig(request: NextRequest) {
   const token = (request.headers.get('X-Todoist-Token') || process.env.TODOIST_API_TOKEN || '').trim();
-  const apiUrl = (process.env.GENBA_SYNC_URL || DEFAULT_SYNC_URL).replace(/\/+$/, '');
-  const siteKey = (request.headers.get('X-Site-Key') || process.env.GENBA_SITE_KEY || 'site_demo_2026').trim();
+  const apiUrl = (request.headers.get('X-Sync-Url') || process.env.GENBA_SYNC_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const siteKey = (request.headers.get('X-Site-Key') || process.env.GENBA_SITE_KEY || 'private_main_2026').trim();
   return { token, apiUrl, siteKey };
 }
 
@@ -30,13 +31,25 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(tasks);
     }
 
-    // memo-app側に未設定でも genba-sync 側に設定されていれば自動取得
+    if (!apiUrl) {
+      return NextResponse.json(
+        { error: '右上の「⚙️ API・ID設定」から Todoist API トークンを入力してください。' },
+        { status: 400 }
+      );
+    }
+
     const fallbackRes = await fetch(`${apiUrl}/api/todoist`, {
       headers: { 'X-Site-Key': siteKey },
       cache: 'no-store',
     });
-    const fallbackData = await fallbackRes.json();
-    return NextResponse.json(fallbackData, { status: fallbackRes.status });
+    const fallbackData = await fallbackRes.json().catch(() => ({}));
+    if (!fallbackRes.ok) {
+      return NextResponse.json(
+        { error: '右上の「⚙️ API・ID設定」から Todoist API トークンを入力してください。' },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json(fallbackData);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : '通信エラー';
     return NextResponse.json({ error: `通信エラー: ${message}` }, { status: 500 });
@@ -59,9 +72,10 @@ export async function POST(request: NextRequest) {
     if (token) {
       const results = await Promise.allSettled(
         taskIds.map(async (id: string) => {
-          const url = action === 'delete'
-            ? `${TODOIST_API_BASE}/${encodeURIComponent(id)}`
-            : `${TODOIST_API_BASE}/${encodeURIComponent(id)}/close`;
+          const url =
+            action === 'delete'
+              ? `${TODOIST_API_BASE}/${encodeURIComponent(id)}`
+              : `${TODOIST_API_BASE}/${encodeURIComponent(id)}/close`;
           const method = action === 'delete' ? 'DELETE' : 'POST';
 
           const res = await fetch(url, {
@@ -77,6 +91,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, processed: successCount });
     }
 
+    if (!apiUrl) {
+      return NextResponse.json(
+        { error: '右上の「⚙️ API・ID設定」から Todoist API トークンを入力してください。' },
+        { status: 400 }
+      );
+    }
+
     const fallbackRes = await fetch(`${apiUrl}/api/todoist`, {
       method: 'POST',
       headers: {
@@ -85,7 +106,7 @@ export async function POST(request: NextRequest) {
       },
       body: JSON.stringify({ taskIds, ids: taskIds, action }),
     });
-    const fallbackData = await fallbackRes.json();
+    const fallbackData = await fallbackRes.json().catch(() => ({}));
     return NextResponse.json(fallbackData, { status: fallbackRes.status });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : '更新エラー';
