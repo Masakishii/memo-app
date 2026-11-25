@@ -3,8 +3,15 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'LogMemo',
-  description: 'Uneditable Log Memo',
+  description: 'プライベート＆現場メモ ＆ AIタスク抽出ハブ',
   manifest: '/manifest.json',
+  icons: {
+    icon: [
+      { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: '/icon-192.png',
+  },
 };
 
 export const viewport: Viewport = {
