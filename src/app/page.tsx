@@ -58,7 +58,823 @@ function parseTableData(text: string): string[][] | null {
 }
 
 // ---------------------------------------------------------------------------
-// 内蔵 Todoist パネルコンポーネント（プレビュー＆本番両対応）
+// 内蔵 簡易キャンバスエディタコンポーネント（文字・ハッチング・雲マーク対応）
+// ---------------------------------------------------------------------------
+type DrawToolMode =
+  | 'pen'
+  | 'text'
+  | 'line'
+  | 'arrow'
+  | 'rect'
+  | 'circle'
+  | 'triangle'
+  | 'cross'
+  | 'cloud'
+  | 'hatch'
+  | 'stamp';
+
+interface PendingShape {
+  type: Exclude<DrawToolMode, 'pen'>;
+  color: string;
+  lineWidth: number;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+  hatchType: 'diagonal' | 'cross' | 'dots';
+  rotation: number;
+  text: string;
+  fontSize: number;
+  emoji: string;
+  emojiSize: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function applyCanvasLineDash(
+  context: CanvasRenderingContext2D,
+  style: 'solid' | 'dashed' | 'dotted',
+  width: number
+) {
+  if (style === 'dashed') {
+    context.setLineDash([width * 3, width * 2]);
+  } else if (style === 'dotted') {
+    context.setLineDash([width, width * 1.5]);
+  } else {
+    context.setLineDash([]);
+  }
+}
+
+function drawCloudOutline(
+  context: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+) {
+  const minX = Math.min(x0, x1);
+  const maxX = Math.max(x0, x1);
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (w < 12 || h < 12) return;
+
+  const stepSize = 24;
+  const stepsX = Math.max(1, Math.round(w / stepSize));
+  const stepX = w / stepsX;
+  const stepsY = Math.max(1, Math.round(h / stepSize));
+  const stepY = h / stepsY;
+
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i < stepsX; i++) pts.push({ x: minX + i * stepX, y: minY });
+  for (let j = 0; j < stepsY; j++) pts.push({ x: maxX, y: minY + j * stepY });
+  for (let i = 0; i < stepsX; i++) pts.push({ x: maxX - i * stepX, y: maxY });
+  for (let j = 0; j < stepsY; j++) pts.push({ x: minX, y: maxY - j * stepY });
+
+  context.beginPath();
+  context.moveTo(pts[0].x, pts[0].y);
+  for (let i = 0; i < pts.length; i++) {
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % pts.length];
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist === 0) continue;
+    const nx = dy / dist;
+    const ny = -dx / dist;
+    const mx = (p1.x + p2.x) / 2;
+    const my = (p1.y + p2.y) / 2;
+    const bulge = dist * 0.55;
+    context.quadraticCurveTo(mx + nx * bulge, my + ny * bulge, p2.x, p2.y);
+  }
+  context.closePath();
+  context.stroke();
+}
+
+function drawHatchBox(
+  context: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  hatchType: 'diagonal' | 'cross' | 'dots'
+) {
+  const minX = Math.min(x0, x1);
+  const maxX = Math.max(x0, x1);
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (w < 6 || h < 6) return;
+
+  context.save();
+  context.setLineDash([]);
+  context.beginPath();
+  context.rect(minX, minY, w, h);
+  context.stroke();
+  context.clip();
+
+  context.beginPath();
+  const spacing = 12;
+  if (hatchType === 'diagonal' || hatchType === 'cross') {
+    for (let x = minX - h; x < maxX + h; x += spacing) {
+      context.moveTo(x, minY);
+      context.lineTo(x + h, maxY);
+    }
+  }
+  if (hatchType === 'cross') {
+    for (let x = minX - h; x < maxX + h; x += spacing) {
+      context.moveTo(x + h, minY);
+      context.lineTo(x, maxY);
+    }
+  }
+  if (hatchType === 'dots') {
+    for (let x = minX + 6; x < maxX; x += spacing) {
+      for (let y = minY + 6; y < maxY; y += spacing) {
+        context.moveTo(x, y);
+        context.arc(x, y, 1.6, 0, Math.PI * 2);
+      }
+    }
+  }
+  context.stroke();
+  context.restore();
+}
+
+function renderPendingShapeToContext(context: CanvasRenderingContext2D, shape: PendingShape) {
+  context.save();
+  context.strokeStyle = shape.color;
+  context.fillStyle = shape.color;
+  context.lineWidth = shape.lineWidth;
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  applyCanvasLineDash(context, shape.lineStyle, shape.lineWidth);
+
+  const { x0, y0, x1, y1 } = shape;
+
+  if (shape.type === 'line' || shape.type === 'arrow') {
+    context.beginPath();
+    context.moveTo(x0, y0);
+    context.lineTo(x1, y1);
+    context.stroke();
+    if (shape.type === 'arrow') {
+      context.setLineDash([]);
+      const ang = Math.atan2(y1 - y0, x1 - x0);
+      const head = 14 + shape.lineWidth;
+      context.beginPath();
+      context.moveTo(x1, y1);
+      context.lineTo(x1 - head * Math.cos(ang - Math.PI / 6), y1 - head * Math.sin(ang - Math.PI / 6));
+      context.lineTo(x1 - head * Math.cos(ang + Math.PI / 6), y1 - head * Math.sin(ang + Math.PI / 6));
+      context.closePath();
+      context.fill();
+    }
+  } else if (shape.type === 'rect') {
+    context.beginPath();
+    context.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    context.stroke();
+  } else if (shape.type === 'circle') {
+    const r = Math.hypot(x1 - x0, y1 - y0);
+    context.beginPath();
+    context.arc(x0, y0, r, 0, Math.PI * 2);
+    context.stroke();
+  } else if (shape.type === 'triangle') {
+    context.beginPath();
+    context.moveTo(x0 + (x1 - x0) / 2, y0);
+    context.lineTo(x1, y1);
+    context.lineTo(x0, y1);
+    context.closePath();
+    context.stroke();
+  } else if (shape.type === 'cross') {
+    context.beginPath();
+    context.moveTo(x0, y0);
+    context.lineTo(x1, y1);
+    context.moveTo(x1, y0);
+    context.lineTo(x0, y1);
+    context.stroke();
+  } else if (shape.type === 'cloud') {
+    drawCloudOutline(context, x0, y0, x1, y1);
+  } else if (shape.type === 'hatch') {
+    drawHatchBox(context, x0, y0, x1, y1, shape.hatchType);
+  } else if (shape.type === 'text') {
+    context.setLineDash([]);
+    context.translate(x0, y0);
+    context.rotate((shape.rotation * Math.PI) / 180);
+    const fs = shape.fontSize || 32;
+    context.font = `bold ${fs}px sans-serif`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    const outlineColor = shape.color.toLowerCase() === '#ffffff' ? '#000000' : '#ffffff';
+    context.strokeStyle = outlineColor;
+    context.lineWidth = Math.max(3, fs / 7);
+    context.strokeText(shape.text || 'メモ入力', 0, 0);
+    context.fillStyle = shape.color;
+    context.fillText(shape.text || 'メモ入力', 0, 0);
+  } else if (shape.type === 'stamp') {
+    context.setLineDash([]);
+    context.translate(x0, y0);
+    context.rotate((shape.rotation * Math.PI) / 180);
+    context.font = `${shape.emojiSize || 48}px sans-serif`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(shape.emoji || '⭕', 0, 0);
+  }
+
+  context.restore();
+}
+
+function InlineCanvasEditor({
+  baseImage,
+  onSave,
+  onCancel,
+}: {
+  baseImage?: string | null;
+  onSave: (dataUrl: string) => void;
+  onCancel: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [ctx, setCtx] = useState<CanvasRenderingContext2D | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [mode, setMode] = useState<DrawToolMode>('pen');
+  const [lineStyle, setLineStyle] = useState<'solid' | 'dashed' | 'dotted'>('solid');
+  const [hatchType, setHatchType] = useState<'diagonal' | 'cross' | 'dots'>('diagonal');
+  const [color, setColor] = useState('#ef4444');
+  const [lineWidth, setLineWidth] = useState(3);
+  const [selectedEmoji, setSelectedEmoji] = useState('⭕');
+
+  const [history, setHistory] = useState<ImageData[]>([]);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [startPos, setStartPos] = useState({ x: 0, y: 0 });
+
+  const [pendingShape, setPendingShape] = useState<PendingShape | null>(null);
+  const [isDraggingShape, setIsDraggingShape] = useState(false);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return;
+    setCtx(context);
+
+    canvas.width = 800;
+    canvas.height = 600;
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (baseImage) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        const scale = Math.min(canvas.width / img.width, canvas.height / img.height);
+        const w = img.width * scale;
+        const h = img.height * scale;
+        context.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+        setHistory([context.getImageData(0, 0, canvas.width, canvas.height)]);
+      };
+      img.src = baseImage;
+    } else {
+      setHistory([context.getImageData(0, 0, canvas.width, canvas.height)]);
+    }
+  }, [baseImage]);
+
+  const getCoords = (e: React.PointerEvent<HTMLElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (canvas.width / rect.width),
+      y: (e.clientY - rect.top) * (canvas.height / rect.height),
+    };
+  };
+
+  const redrawWithPending = (shape: PendingShape | null) => {
+    if (!ctx) return;
+    const last = history[history.length - 1];
+    if (last) ctx.putImageData(last, 0, 0);
+    if (shape && shape.type !== 'text' && shape.type !== 'stamp') {
+      renderPendingShapeToContext(ctx, shape);
+    }
+  };
+
+  const commitPendingShape = () => {
+    if (!pendingShape || !ctx || !canvasRef.current) return;
+    const last = history[history.length - 1];
+    if (last) ctx.putImageData(last, 0, 0);
+    renderPendingShapeToContext(ctx, pendingShape);
+    setHistory((prev) => [...prev, ctx.getImageData(0, 0, canvasRef.current!.width, canvasRef.current!.height)]);
+    setPendingShape(null);
+  };
+
+  const cancelPendingShape = () => {
+    if (!ctx) return;
+    const last = history[history.length - 1];
+    if (last) ctx.putImageData(last, 0, 0);
+    setPendingShape(null);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pendingShape) return;
+    if (!ctx || !canvasRef.current) return;
+    const { x, y } = getCoords(e);
+
+    if (mode === 'text') {
+      setPendingShape({
+        type: 'text',
+        color,
+        lineWidth,
+        lineStyle: 'solid',
+        hatchType,
+        rotation: 0,
+        text: 'メモ入力',
+        fontSize: 32,
+        emoji: selectedEmoji,
+        emojiSize: 48,
+        x0: x,
+        y0: y,
+        x1: x,
+        y1: y,
+      });
+      return;
+    }
+
+    if (mode === 'stamp') {
+      setPendingShape({
+        type: 'stamp',
+        color,
+        lineWidth,
+        lineStyle: 'solid',
+        hatchType,
+        rotation: 0,
+        text: '',
+        fontSize: 32,
+        emoji: selectedEmoji,
+        emojiSize: 52,
+        x0: x,
+        y0: y,
+        x1: x,
+        y1: y,
+      });
+      return;
+    }
+
+    setIsDrawing(true);
+    setStartPos({ x, y });
+    if (mode === 'pen') {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      applyCanvasLineDash(ctx, lineStyle, lineWidth);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawing || !ctx || !canvasRef.current) return;
+    const { x, y } = getCoords(e);
+    if (mode === 'pen') {
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    } else {
+      const preview: PendingShape = {
+        type: mode,
+        color,
+        lineWidth,
+        lineStyle,
+        hatchType,
+        rotation: 0,
+        text: '',
+        fontSize: 32,
+        emoji: selectedEmoji,
+        emojiSize: 48,
+        x0: startPos.x,
+        y0: startPos.y,
+        x1: x,
+        y1: y,
+      };
+      redrawWithPending(preview);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawing || !ctx || !canvasRef.current) return;
+    setIsDrawing(false);
+    const { x, y } = getCoords(e);
+
+    if (mode === 'pen') {
+      ctx.closePath();
+      ctx.setLineDash([]);
+      setHistory((prev) => [...prev, ctx.getImageData(0, 0, canvasRef.current!.width, canvasRef.current!.height)]);
+    } else {
+      if (Math.hypot(x - startPos.x, y - startPos.y) < 6) {
+        const last = history[history.length - 1];
+        if (last) ctx.putImageData(last, 0, 0);
+        return;
+      }
+      const created: PendingShape = {
+        type: mode,
+        color,
+        lineWidth,
+        lineStyle,
+        hatchType,
+        rotation: 0,
+        text: '',
+        fontSize: 32,
+        emoji: selectedEmoji,
+        emojiSize: 48,
+        x0: startPos.x,
+        y0: startPos.y,
+        x1: x,
+        y1: y,
+      };
+      setPendingShape(created);
+      redrawWithPending(created);
+    }
+  };
+
+  const handlePendingDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    setIsDraggingShape(true);
+    setDragStart(getCoords(e));
+  };
+
+  const handlePendingDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingShape || !pendingShape) return;
+    const pt = getCoords(e);
+    const dx = pt.x - dragStart.x;
+    const dy = pt.y - dragStart.y;
+    const next: PendingShape = {
+      ...pendingShape,
+      x0: pendingShape.x0 + dx,
+      y0: pendingShape.y0 + dy,
+      x1: pendingShape.x1 + dx,
+      y1: pendingShape.y1 + dy,
+    };
+    setPendingShape(next);
+    setDragStart(pt);
+    redrawWithPending(next);
+  };
+
+  const handlePendingDragEnd = () => {
+    setIsDraggingShape(false);
+  };
+
+  const undo = () => {
+    if (pendingShape) {
+      cancelPendingShape();
+      return;
+    }
+    if (history.length <= 1 || !ctx) return;
+    const next = history.slice(0, -1);
+    ctx.putImageData(next[next.length - 1], 0, 0);
+    setHistory(next);
+  };
+
+  const handleFinalSave = () => {
+    if (!canvasRef.current) return;
+    if (pendingShape && ctx) {
+      const last = history[history.length - 1];
+      if (last) ctx.putImageData(last, 0, 0);
+      renderPendingShapeToContext(ctx, pendingShape);
+    }
+    onSave(canvasRef.current.toDataURL('image/png'));
+  };
+
+  const getPendingBounds = () => {
+    if (!pendingShape) return null;
+    if (pendingShape.type === 'stamp') {
+      const s = pendingShape.emojiSize;
+      return { left: pendingShape.x0 - s / 2, top: pendingShape.y0 - s / 2, width: s, height: s };
+    }
+    const minX = Math.min(pendingShape.x0, pendingShape.x1);
+    const minY = Math.min(pendingShape.y0, pendingShape.y1);
+    const maxX = Math.max(pendingShape.x0, pendingShape.x1);
+    const maxY = Math.max(pendingShape.y0, pendingShape.y1);
+    const pad = Math.max(12, pendingShape.lineWidth * 2);
+    return {
+      left: minX - pad,
+      top: minY - pad,
+      width: Math.max(24, maxX - minX + pad * 2),
+      height: Math.max(24, maxY - minY + pad * 2),
+    };
+  };
+
+  const bounds = getPendingBounds();
+
+  return (
+    <div className="fixed inset-0 z-50 bg-gray-950 text-white flex flex-col select-none">
+      {/* 最上部バー */}
+      <div className="p-2.5 bg-gray-900 border-b border-gray-800 flex flex-wrap items-center gap-2">
+        <button type="button" onClick={onCancel} className="px-3 py-1 bg-gray-800 hover:bg-gray-700 rounded text-xs">
+          ✕ 閉じる
+        </button>
+        <button
+          type="button"
+          onClick={undo}
+          disabled={history.length <= 1 && !pendingShape}
+          className="px-3 py-1 bg-gray-800 hover:bg-gray-700 rounded text-xs disabled:opacity-40"
+        >
+          ↩️ 戻す
+        </button>
+
+        <div className="flex items-center gap-1.5 text-xs bg-gray-800 px-2 py-1 rounded">
+          <span>🔍</span>
+          <input
+            type="range"
+            min="0.6"
+            max="2.2"
+            step="0.1"
+            value={zoom}
+            onChange={(e) => setZoom(Number(e.target.value))}
+            className="w-16"
+          />
+          <span className="w-8 text-right font-mono">{Math.round(zoom * 100)}%</span>
+        </div>
+
+        <div className="flex-grow" />
+        <button
+          type="button"
+          onClick={handleFinalSave}
+          className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-lg shadow"
+        >
+          ✅ 画像を確定
+        </button>
+      </div>
+
+      {/* ツール・書式選択バー */}
+      <div className="p-2 bg-gray-900 border-b border-gray-800 flex flex-wrap items-center gap-2 text-xs">
+        <select
+          value={mode}
+          onChange={(e) => {
+            if (pendingShape) commitPendingShape();
+            setMode(e.target.value as DrawToolMode);
+          }}
+          className="bg-gray-800 px-2 py-1.5 rounded border border-gray-700 font-bold"
+        >
+          <option value="pen">✏️ ペン</option>
+          <option value="text">🔤 文字入力</option>
+          <option value="cloud">☁️ 雲マーク</option>
+          <option value="hatch">🏁 ハッチング</option>
+          <option value="line">📏 直線</option>
+          <option value="arrow">↗️ 矢印</option>
+          <option value="rect">🔲 四角形</option>
+          <option value="circle">⭕ 丸</option>
+          <option value="triangle">🔺 三角形</option>
+          <option value="cross">❌ バツ</option>
+          <option value="stamp">💮 スタンプ</option>
+        </select>
+
+        {mode !== 'text' && mode !== 'stamp' && mode !== 'hatch' && (
+          <select
+            value={lineStyle}
+            onChange={(e) => setLineStyle(e.target.value as 'solid' | 'dashed' | 'dotted')}
+            className="bg-gray-800 px-2 py-1.5 rounded border border-gray-700"
+          >
+            <option value="solid">実線 ――</option>
+            <option value="dashed">破線 ╌╌</option>
+            <option value="dotted">点線 ┈┈</option>
+          </select>
+        )}
+
+        {mode === 'hatch' && (
+          <select
+            value={hatchType}
+            onChange={(e) => {
+              const nextHt = e.target.value as 'diagonal' | 'cross' | 'dots';
+              setHatchType(nextHt);
+              if (pendingShape && pendingShape.type === 'hatch') {
+                const updated = { ...pendingShape, hatchType: nextHt };
+                setPendingShape(updated);
+                redrawWithPending(updated);
+              }
+            }}
+            className="bg-gray-800 px-2 py-1.5 rounded border border-gray-700 text-amber-200 font-bold"
+          >
+            <option value="diagonal">斜線（45°）</option>
+            <option value="cross">クロス（格子）</option>
+            <option value="dots">ドット（点）</option>
+          </select>
+        )}
+
+        {mode === 'stamp' && (
+          <div className="flex gap-1">
+            {['⭕', '❌', '⚠️', '🚧', '📍', '✅', '🔧', '💡'].map((em) => (
+              <button
+                key={em}
+                type="button"
+                onClick={() => setSelectedEmoji(em)}
+                className={`px-2 py-1 rounded ${selectedEmoji === em ? 'bg-blue-600' : 'bg-gray-800'}`}
+              >
+                {em}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {mode !== 'text' && mode !== 'stamp' && (
+          <div className="flex items-center gap-1 bg-gray-800 px-2 py-1 rounded">
+            <span>太さ:</span>
+            <input
+              type="range"
+              min="1"
+              max="16"
+              value={lineWidth}
+              onChange={(e) => setLineWidth(Number(e.target.value))}
+              className="w-16"
+            />
+          </div>
+        )}
+
+        <div className="flex gap-1.5 ml-auto">
+          {['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#000000', '#ffffff'].map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => {
+                setColor(c);
+                if (pendingShape) {
+                  const updated = { ...pendingShape, color: c };
+                  setPendingShape(updated);
+                  redrawWithPending(updated);
+                }
+              }}
+              className={`w-5 h-5 rounded-full border ${color === c ? 'border-white scale-110' : 'border-gray-600'}`}
+              style={{ backgroundColor: c }}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* 仮配置中の調整バー（文字編集・サイズ・角度・位置確定） */}
+      {pendingShape && (
+        <div className="absolute top-24 left-1/2 -translate-x-1/2 bg-gray-900/95 border border-blue-500 text-white px-3.5 py-2 rounded-xl shadow-2xl flex flex-wrap items-center gap-2.5 z-30 max-w-[95vw] text-xs">
+          {pendingShape.type === 'text' && (
+            <>
+              <input
+                type="text"
+                value={pendingShape.text}
+                placeholder="文字を入力..."
+                onChange={(e) => setPendingShape({ ...pendingShape, text: e.target.value })}
+                className="bg-gray-800 border border-gray-600 rounded px-2.5 py-1 text-white outline-none focus:border-blue-400 w-36 sm:w-48 font-bold"
+              />
+              <div className="flex items-center gap-1 text-gray-300">
+                <span>サイズ:</span>
+                <input
+                  type="range"
+                  min="16"
+                  max="72"
+                  value={pendingShape.fontSize}
+                  onChange={(e) => setPendingShape({ ...pendingShape, fontSize: Number(e.target.value) })}
+                  className="w-16"
+                />
+              </div>
+              <div className="flex items-center gap-1 text-gray-300">
+                <span>角度:</span>
+                <input
+                  type="range"
+                  min="-180"
+                  max="180"
+                  step="5"
+                  value={pendingShape.rotation}
+                  onChange={(e) => setPendingShape({ ...pendingShape, rotation: Number(e.target.value) })}
+                  className="w-16"
+                />
+              </div>
+            </>
+          )}
+
+          {pendingShape.type === 'stamp' && (
+            <div className="flex items-center gap-1 text-gray-300">
+              <span>大きさ:</span>
+              <input
+                type="range"
+                min="24"
+                max="140"
+                value={pendingShape.emojiSize}
+                onChange={(e) => setPendingShape({ ...pendingShape, emojiSize: Number(e.target.value) })}
+                className="w-20"
+              />
+            </div>
+          )}
+
+          {pendingShape.type !== 'text' && pendingShape.type !== 'stamp' && (
+            <span className="text-gray-300">ドラッグで位置微調整</span>
+          )}
+
+          <div className="flex items-center gap-1.5 ml-auto">
+            <button
+              type="button"
+              onClick={commitPendingShape}
+              className="px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded shadow"
+            >
+              ✅ 確定
+            </button>
+            <button
+              type="button"
+              onClick={cancelPendingShape}
+              className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* メイン描画キャンバス */}
+      <div className="flex-grow overflow-auto flex items-center justify-center p-2 relative touch-none">
+        <div
+          style={{
+            position: 'relative',
+            transform: `scale(${zoom})`,
+            transformOrigin: 'center center',
+          }}
+        >
+          <canvas
+            ref={canvasRef}
+            className="bg-white max-w-full max-h-full touch-none shadow-2xl cursor-crosshair"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerLeave={handlePointerUp}
+          />
+
+          {/* 仮配置テキストのドラッグ操作オーバーレイ */}
+          {pendingShape && pendingShape.type === 'text' && (
+            <div
+              className="absolute cursor-move select-none flex items-center justify-center p-1.5 border-2 border-dashed border-blue-400 bg-blue-500/10 rounded"
+              style={{
+                left: pendingShape.x0,
+                top: pendingShape.y0,
+                transform: `translate(-50%, -50%) rotate(${pendingShape.rotation}deg)`,
+                touchAction: 'none',
+              }}
+              onPointerDown={handlePendingDragStart}
+              onPointerMove={handlePendingDragMove}
+              onPointerUp={handlePendingDragEnd}
+            >
+              <span
+                style={{
+                  fontSize: `${pendingShape.fontSize}px`,
+                  fontWeight: 'bold',
+                  color: pendingShape.color,
+                  WebkitTextStroke: `${Math.max(2, pendingShape.fontSize / 7)}px ${
+                    pendingShape.color.toLowerCase() === '#ffffff' ? '#000000' : '#ffffff'
+                  }`,
+                  paintOrder: 'stroke fill',
+                  whiteSpace: 'nowrap',
+                  lineHeight: 1,
+                }}
+              >
+                {pendingShape.text || 'メモ入力'}
+              </span>
+            </div>
+          )}
+
+          {/* 仮配置スタンプのドラッグ操作オーバーレイ */}
+          {pendingShape && pendingShape.type === 'stamp' && (
+            <div
+              className="absolute cursor-move select-none flex items-center justify-center border-2 border-dashed border-blue-400 bg-blue-500/10 rounded"
+              style={{
+                left: pendingShape.x0,
+                top: pendingShape.y0,
+                width: pendingShape.emojiSize,
+                height: pendingShape.emojiSize,
+                transform: `translate(-50%, -50%) rotate(${pendingShape.rotation}deg)`,
+                touchAction: 'none',
+                fontSize: `${pendingShape.emojiSize * 0.8}px`,
+              }}
+              onPointerDown={handlePendingDragStart}
+              onPointerMove={handlePendingDragMove}
+              onPointerUp={handlePendingDragEnd}
+            >
+              {pendingShape.emoji}
+            </div>
+          )}
+
+          {/* 雲マーク・ハッチング等の図形ドラッグ移動オーバーレイ */}
+          {pendingShape && pendingShape.type !== 'text' && pendingShape.type !== 'stamp' && bounds && (
+            <div
+              className="absolute cursor-move border-2 border-dashed border-blue-500 bg-blue-500/10 rounded-sm"
+              style={{
+                left: bounds.left,
+                top: bounds.top,
+                width: bounds.width,
+                height: bounds.height,
+                touchAction: 'none',
+              }}
+              onPointerDown={handlePendingDragStart}
+              onPointerMove={handlePendingDragMove}
+              onPointerUp={handlePendingDragEnd}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 内蔵 Todoist タスク一括整理パネル（ブラウザ保存トークン対応）
 // ---------------------------------------------------------------------------
 function InlineTodoistPanel({
   todoistToken = '',
@@ -74,8 +890,8 @@ function InlineTodoistPanel({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<'close' | 'delete' | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const buildHeaders = () => {
     const headers: Record<string, string> = {};
@@ -88,6 +904,7 @@ function InlineTodoistPanel({
   const fetchTasks = async () => {
     setLoading(true);
     setError(null);
+    setConfirmAction(null);
     try {
       const res = await fetch('/api/todoist', {
         headers: buildHeaders(),
@@ -107,14 +924,13 @@ function InlineTodoistPanel({
         taskList = data.tasks;
       } else if (Array.isArray(data?.results)) {
         taskList = data.results;
-      } else {
-        throw new Error(`予期しないデータ形式です: ${JSON.stringify(data).slice(0, 100)}`);
       }
 
       setTasks(taskList);
       setSelectedIds([]);
-    } catch (err: any) {
-      setError(err.message || 'タスクを取得できませんでした（API・ID設定を確認してください）');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'タスクを取得できませんでした';
+      setError(msg);
       setTasks([]);
     } finally {
       setLoading(false);
@@ -160,8 +976,8 @@ function InlineTodoistPanel({
 
       if (!res.ok) throw new Error('一括処理に失敗しました');
       await fetchTasks();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '処理エラー');
     } finally {
       setProcessing(false);
     }
@@ -192,7 +1008,7 @@ function InlineTodoistPanel({
 
       {isOpen && (
         <div className="p-4 border-t border-gray-200 bg-gray-50/50">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -213,48 +1029,48 @@ function InlineTodoistPanel({
             </div>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmAction('close')}
-                disabled={selectedIds.length === 0 || processing}
-                className="text-xs px-3 py-1.5 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-40 transition shadow-sm"
-              >
-                ✅ 選択分を一括完了 ({selectedIds.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmAction('delete')}
-                disabled={selectedIds.length === 0 || processing}
-                className="text-xs px-3 py-1.5 rounded bg-rose-600 text-white font-medium hover:bg-rose-700 disabled:opacity-40 transition shadow-sm"
-              >
-                🗑️ 削除
-              </button>
+              {confirmAction ? (
+                <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-300 px-2.5 py-1 rounded-lg">
+                  <span className="text-[11px] font-bold text-amber-800">
+                    {selectedIds.length}件を{confirmAction === 'close' ? '完了' : '削除'}しますか？
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => executeBatchAction(confirmAction)}
+                    className="text-[11px] px-2 py-0.5 rounded bg-rose-600 text-white font-bold"
+                  >
+                    実行
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="text-[11px] px-2 py-0.5 rounded bg-white border text-gray-600"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction('close')}
+                    disabled={selectedIds.length === 0 || processing}
+                    className="text-xs px-3 py-1.5 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-40 transition shadow-sm"
+                  >
+                    ✅ 選択分を一括完了 ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction('delete')}
+                    disabled={selectedIds.length === 0 || processing}
+                    className="text-xs px-3 py-1.5 rounded bg-rose-600 text-white font-medium hover:bg-rose-700 disabled:opacity-40 transition shadow-sm"
+                  >
+                    🗑️ 削除
+                  </button>
+                </>
+              )}
             </div>
           </div>
-
-          {confirmAction && (
-            <div className="mb-3 p-2.5 rounded-lg bg-amber-50 border border-amber-300 flex items-center justify-between text-xs">
-              <span className="font-bold text-amber-900">
-                選択した {selectedIds.length} 件を{confirmAction === 'close' ? '完了' : '削除'}しますか？
-              </span>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => executeBatchAction(confirmAction)}
-                  className="px-2.5 py-1 rounded bg-amber-600 text-white font-bold"
-                >
-                  実行する
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmAction(null)}
-                  className="px-2.5 py-1 rounded bg-white border border-gray-300 text-gray-700"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          )}
 
           {error && (
             <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200 p-2.5 rounded-lg mb-3">
@@ -296,251 +1112,6 @@ function InlineTodoistPanel({
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 内蔵 簡易キャンバスエディタコンポーネント（プレビュー＆本番両対応）
-// ---------------------------------------------------------------------------
-function InlineCanvasEditor({
-  baseImage,
-  onSave,
-  onCancel,
-}: {
-  baseImage?: string | null;
-  onSave: (dataUrl: string) => void;
-  onCancel: () => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [ctx, setCtx] = useState<CanvasRenderingContext2D | null>(null);
-  const [mode, setMode] = useState<'pen' | 'line' | 'arrow' | 'rect' | 'circle' | 'stamp'>('pen');
-  const [color, setColor] = useState('#ef4444');
-  const [lineWidth, setLineWidth] = useState(3);
-  const [selectedEmoji, setSelectedEmoji] = useState('⭕');
-  const [history, setHistory] = useState<ImageData[]>([]);
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [startPos, setStartPos] = useState({ x: 0, y: 0 });
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) return;
-    setCtx(context);
-
-    canvas.width = 800;
-    canvas.height = 600;
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-
-    if (baseImage) {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        const scale = Math.min(canvas.width / img.width, canvas.height / img.height);
-        const w = img.width * scale;
-        const h = img.height * scale;
-        context.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
-        setHistory([context.getImageData(0, 0, canvas.width, canvas.height)]);
-      };
-      img.src = baseImage;
-    } else {
-      setHistory([context.getImageData(0, 0, canvas.width, canvas.height)]);
-    }
-  }, [baseImage]);
-
-  const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: (e.clientX - rect.left) * (canvas.width / rect.width),
-      y: (e.clientY - rect.top) * (canvas.height / rect.height),
-    };
-  };
-
-  const drawShapePreview = (
-    context: CanvasRenderingContext2D,
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number
-  ) => {
-    context.save();
-    context.strokeStyle = color;
-    context.fillStyle = color;
-    context.lineWidth = lineWidth;
-    context.lineCap = 'round';
-    context.lineJoin = 'round';
-
-    if (mode === 'line' || mode === 'arrow') {
-      context.beginPath();
-      context.moveTo(x0, y0);
-      context.lineTo(x1, y1);
-      context.stroke();
-      if (mode === 'arrow') {
-        const ang = Math.atan2(y1 - y0, x1 - x0);
-        const head = 14 + lineWidth;
-        context.beginPath();
-        context.moveTo(x1, y1);
-        context.lineTo(x1 - head * Math.cos(ang - Math.PI / 6), y1 - head * Math.sin(ang - Math.PI / 6));
-        context.lineTo(x1 - head * Math.cos(ang + Math.PI / 6), y1 - head * Math.sin(ang + Math.PI / 6));
-        context.closePath();
-        context.fill();
-      }
-    } else if (mode === 'rect') {
-      context.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
-    } else if (mode === 'circle') {
-      const r = Math.hypot(x1 - x0, y1 - y0);
-      context.beginPath();
-      context.arc(x0, y0, r, 0, Math.PI * 2);
-      context.stroke();
-    }
-    context.restore();
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!ctx || !canvasRef.current) return;
-    const { x, y } = getCoords(e);
-
-    if (mode === 'stamp') {
-      ctx.save();
-      ctx.font = '44px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(selectedEmoji, x, y);
-      ctx.restore();
-      setHistory((prev) => [...prev, ctx.getImageData(0, 0, canvasRef.current!.width, canvasRef.current!.height)]);
-      return;
-    }
-
-    setIsDrawing(true);
-    setStartPos({ x, y });
-    if (mode === 'pen') {
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = lineWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-    }
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDrawing || !ctx || !canvasRef.current) return;
-    const { x, y } = getCoords(e);
-    if (mode === 'pen') {
-      ctx.lineTo(x, y);
-      ctx.stroke();
-    } else {
-      const last = history[history.length - 1];
-      if (last) ctx.putImageData(last, 0, 0);
-      drawShapePreview(ctx, startPos.x, startPos.y, x, y);
-    }
-  };
-
-  const handlePointerUp = () => {
-    if (!isDrawing || !ctx || !canvasRef.current) return;
-    setIsDrawing(false);
-    setHistory((prev) => [...prev, ctx.getImageData(0, 0, canvasRef.current!.width, canvasRef.current!.height)]);
-  };
-
-  const undo = () => {
-    if (history.length <= 1 || !ctx) return;
-    const next = history.slice(0, -1);
-    ctx.putImageData(next[next.length - 1], 0, 0);
-    setHistory(next);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-gray-950 text-white flex flex-col select-none">
-      <div className="p-2.5 bg-gray-900 border-b border-gray-800 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={onCancel} className="px-3 py-1 bg-gray-800 rounded text-xs">
-          ✕ 閉じる
-        </button>
-        <button
-          type="button"
-          onClick={undo}
-          disabled={history.length <= 1}
-          className="px-3 py-1 bg-gray-800 rounded text-xs disabled:opacity-40"
-        >
-          ↩️ 戻す
-        </button>
-        <div className="flex-grow" />
-        <button
-          type="button"
-          onClick={() => canvasRef.current && onSave(canvasRef.current.toDataURL('image/png'))}
-          className="px-4 py-1.5 bg-blue-600 text-white font-bold text-xs rounded-lg"
-        >
-          ✅ 画像を確定
-        </button>
-      </div>
-
-      <div className="p-2 bg-gray-900 border-b border-gray-800 flex flex-wrap items-center gap-2 text-xs">
-        <select
-          value={mode}
-          onChange={(e) => setMode(e.target.value as any)}
-          className="bg-gray-800 px-2 py-1.5 rounded border border-gray-700"
-        >
-          <option value="pen">✏️ ペン</option>
-          <option value="line">📏 直線</option>
-          <option value="arrow">↗️ 矢印</option>
-          <option value="rect">🔲 四角形</option>
-          <option value="circle">⭕ 丸</option>
-          <option value="stamp">💮 スタンプ</option>
-        </select>
-
-        {mode === 'stamp' && (
-          <div className="flex gap-1">
-            {['⭕', '❌', '⚠️', '🚧', '📍', '✅'].map((em) => (
-              <button
-                key={em}
-                type="button"
-                onClick={() => setSelectedEmoji(em)}
-                className={`px-2 py-1 rounded ${selectedEmoji === em ? 'bg-blue-600' : 'bg-gray-800'}`}
-              >
-                {em}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="flex items-center gap-1 bg-gray-800 px-2 py-1 rounded">
-          <span>太さ:</span>
-          <input
-            type="range"
-            min="1"
-            max="16"
-            value={lineWidth}
-            onChange={(e) => setLineWidth(Number(e.target.value))}
-            className="w-16"
-          />
-        </div>
-
-        <div className="flex gap-1.5 ml-auto">
-          {['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#000000'].map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => setColor(c)}
-              className={`w-5 h-5 rounded-full border ${color === c ? 'border-white scale-110' : 'border-transparent'}`}
-              style={{ backgroundColor: c }}
-            />
-          ))}
-        </div>
-      </div>
-
-      <div className="flex-grow overflow-auto flex items-center justify-center p-2">
-        <canvas
-          ref={canvasRef}
-          className="bg-white max-w-full max-h-full touch-none shadow-2xl"
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerUp}
-        />
-      </div>
     </div>
   );
 }
