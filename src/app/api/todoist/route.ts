@@ -1,82 +1,94 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
+const DEFAULT_SYNC_URL = 'https://genba-sync.thanksadd.workers.dev';
 const TODOIST_API_BASE = 'https://api.todoist.com/api/v1/tasks';
 
-export async function GET() {
-  const token = process.env.TODOIST_API_TOKEN;
-  
-  // 1. トークンが設定されていない場合
-  if (!token) {
-    return NextResponse.json(
-      { error: 'Vercelの環境変数に TODOIST_API_TOKEN が設定されていません。' },
-      { status: 500 }
-    );
-  }
+function getTodoistConfig(request: NextRequest) {
+  const token = (request.headers.get('X-Todoist-Token') || process.env.TODOIST_API_TOKEN || '').trim();
+  const apiUrl = (process.env.GENBA_SYNC_URL || DEFAULT_SYNC_URL).replace(/\/+$/, '');
+  const siteKey = (request.headers.get('X-Site-Key') || process.env.GENBA_SITE_KEY || 'site_demo_2026').trim();
+  return { token, apiUrl, siteKey };
+}
+
+export async function GET(request: NextRequest) {
+  const { token, apiUrl, siteKey } = getTodoistConfig(request);
 
   try {
-    const res = await fetch(TODOIST_API_BASE, {
-      headers: {
-        Authorization: `Bearer ${token.trim()}`,
-      },
-      cache: 'no-store',
-    });
-
-    // 2. Todoist 側で認証エラー等の HTTP エラーが出た場合
-    if (!res.ok) {
-      const errText = await res.text();
-      return NextResponse.json(
-        { error: `Todoist API エラー [${res.status}]: ${errText}` },
-        { status: res.status }
-      );
+    if (token) {
+      const res = await fetch(TODOIST_API_BASE, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        return NextResponse.json(
+          { error: `Todoist API エラー [${res.status}]: ${errText}` },
+          { status: res.status }
+        );
+      }
+      const tasks = await res.json();
+      return NextResponse.json(tasks);
     }
 
-    const tasks = await res.json();
-    return NextResponse.json(tasks);
-  } catch (error: any) {
-    // 3. ネットワーク例外エラー
-    return NextResponse.json(
-      { error: `通信エラー: ${error.message}` },
-      { status: 500 }
-    );
+    // memo-app側に未設定でも genba-sync 側に設定されていれば自動取得
+    const fallbackRes = await fetch(`${apiUrl}/api/todoist`, {
+      headers: { 'X-Site-Key': siteKey },
+      cache: 'no-store',
+    });
+    const fallbackData = await fallbackRes.json();
+    return NextResponse.json(fallbackData, { status: fallbackRes.status });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : '通信エラー';
+    return NextResponse.json({ error: `通信エラー: ${message}` }, { status: 500 });
   }
 }
 
-export async function POST(req: Request) {
-  const token = process.env.TODOIST_API_TOKEN;
-  if (!token) {
-    return NextResponse.json({ error: 'TODOIST_API_TOKEN が設定されていません' }, { status: 500 });
-  }
+export async function POST(request: NextRequest) {
+  const { token, apiUrl, siteKey } = getTodoistConfig(request);
 
   try {
-    const { taskIds, action } = await req.json();
+    const body = await request.json();
+    const rawIds = Array.isArray(body.taskIds) ? body.taskIds : Array.isArray(body.ids) ? body.ids : [];
+    const taskIds: string[] = rawIds.map((id: unknown) => String(id));
+    const action: 'close' | 'delete' = body.action === 'delete' ? 'delete' : 'close';
 
-    if (!taskIds || !Array.isArray(taskIds) || taskIds.length === 0) {
+    if (taskIds.length === 0) {
       return NextResponse.json({ error: 'taskIds が指定されていません' }, { status: 400 });
     }
 
-    const results = await Promise.allSettled(
-      taskIds.map(async (id: string) => {
-        const url = action === 'delete' 
-          ? `${TODOIST_API_BASE}/${id}` 
-          : `${TODOIST_API_BASE}/${id}/close`;
+    if (token) {
+      const results = await Promise.allSettled(
+        taskIds.map(async (id: string) => {
+          const url = action === 'delete'
+            ? `${TODOIST_API_BASE}/${encodeURIComponent(id)}`
+            : `${TODOIST_API_BASE}/${encodeURIComponent(id)}/close`;
+          const method = action === 'delete' ? 'DELETE' : 'POST';
 
-        const method = action === 'delete' ? 'DELETE' : 'POST';
+          const res = await fetch(url, {
+            method,
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!res.ok) throw new Error(`Failed to ${action} task ${id}`);
+          return id;
+        })
+      );
 
-        const res = await fetch(url, {
-          method,
-          headers: {
-            Authorization: `Bearer ${token.trim()}`,
-          },
-        });
+      const successCount = results.filter((r) => r.status === 'fulfilled').length;
+      return NextResponse.json({ success: true, processed: successCount });
+    }
 
-        if (!res.ok) throw new Error(`Failed to ${action} task ${id}`);
-        return id;
-      })
-    );
-
-    const successCount = results.filter((r) => r.status === 'fulfilled').length;
-    return NextResponse.json({ success: true, processed: successCount });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const fallbackRes = await fetch(`${apiUrl}/api/todoist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Site-Key': siteKey,
+      },
+      body: JSON.stringify({ taskIds, ids: taskIds, action }),
+    });
+    const fallbackData = await fallbackRes.json();
+    return NextResponse.json(fallbackData, { status: fallbackRes.status });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : '更新エラー';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
