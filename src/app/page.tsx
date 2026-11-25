@@ -1142,6 +1142,7 @@ export default function App() {
   const [fetching, setFetching] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [showTableEditor, setShowTableEditor] = useState(false);
@@ -1415,8 +1416,11 @@ export default function App() {
 
     const activeUrl = settings.syncUrl.trim();
     const activeKey = settings.siteKey.trim() || DEFAULT_PRIVATE_KEY;
+    const savedContent = content.trim();
+    const savedImage = image;
 
     setLoading(true);
+    setStatusBanner(null);
     try {
       const res = await fetch('/api/notes', {
         method: 'POST',
@@ -1424,8 +1428,28 @@ export default function App() {
           'Content-Type': 'application/json',
           ...buildApiHeaders(settings),
         },
-        body: JSON.stringify({ content: content.trim(), image, csvData: csvPayload }),
+        body: JSON.stringify({ content: savedContent, image: savedImage, csvData: csvPayload }),
       });
+
+      const resData = await res.json().catch(() => ({}));
+
+      // サーバー経由でDiscord送信できなかった場合、ブラウザから直接Webhook送信を試行
+      let discordOk = !!resData?.discordSent;
+      if (!discordOk && settings.discordWebhookUrl.trim()) {
+        try {
+          const fd = new FormData();
+          const bodyMsg = savedContent ? `📝 **【LogMemo】**\n${savedContent}` : '📷 **【LogMemo 画像メモ】**';
+          fd.append('content', bodyMsg);
+          if (savedImage && savedImage.startsWith('data:')) {
+            const imgBlob = await (await fetch(savedImage)).blob();
+            fd.append('files[0]', imgBlob, 'memo-image.png');
+          }
+          const directRes = await fetch(settings.discordWebhookUrl.trim(), { method: 'POST', body: fd });
+          if (directRes.ok) discordOk = true;
+        } catch {
+          // ignore
+        }
+      }
 
       if (activeUrl && res.ok) {
         await fetchNotes(settings);
@@ -1433,8 +1457,8 @@ export default function App() {
         const nextList: Note[] = [
           {
             id: `local_${Date.now()}`,
-            content: content.trim() || '（画像/表のみ）',
-            image_url: image,
+            content: savedContent || '（画像/表のみ）',
+            image_url: savedImage,
             csv_data: csvPayload,
             created_at: new Date().toISOString(),
           },
@@ -1448,6 +1472,21 @@ export default function App() {
         }
       }
 
+      // 送信・AI解析結果のフィードバック表示
+      const msgs: string[] = ['💾 メモを保存しました'];
+      if (discordOk) msgs.push('🚀 Discord送信OK');
+      else if (settings.discordWebhookUrl.trim()) msgs.push('⚠️ Discord送信失敗');
+      else msgs.push('ℹ️ Discord未設定');
+
+      if (resData?.aiAnalyzed) msgs.push('🤖 AI解析完了');
+      else if (resData?.aiError) msgs.push(`⚠️ ${resData.aiError}`);
+      else if (!settings.geminiApiKey.trim()) msgs.push('ℹ️ AIキー未設定');
+
+      setStatusBanner({
+        type: resData?.aiError || (!discordOk && settings.discordWebhookUrl.trim()) ? 'warn' : 'ok',
+        text: msgs.join(' ／ '),
+      });
+
       setContent('');
       setImage(null);
       setShowTableEditor(false);
@@ -1457,8 +1496,11 @@ export default function App() {
         ['', '', ''],
       ]);
       if (fileInputRef.current) fileInputRef.current.value = '';
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      setStatusBanner({
+        type: 'warn',
+        text: `⚠️ 保存エラー: ${err instanceof Error ? err.message : '通信に失敗しました'}`,
+      });
     } finally {
       setLoading(false);
     }
@@ -1539,6 +1581,20 @@ export default function App() {
       </header>
 
       <form onSubmit={handleSubmit} className="bg-white rounded-2xl p-4 shadow-sm border border-gray-200 space-y-3">
+        {statusBanner && (
+          <div
+            className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 ${
+              statusBanner.type === 'ok'
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border border-amber-300'
+            }`}
+          >
+            <span>{statusBanner.text}</span>
+            <button type="button" onClick={() => setStatusBanner(null)} className="text-xs opacity-60 hover:opacity-100">
+              ✕
+            </button>
+          </div>
+        )}
         <div className="relative">
           <textarea
             value={content}

@@ -144,34 +144,53 @@ export async function POST(request: NextRequest) {
     }
 
     // ② Discord Webhook へ画像・CSV付きで送信（ブラウザ入力URL優先）
-    await sendToDiscord({
-      content: contentText,
-      base64Image: rawImage.startsWith('data:') ? rawImage : null,
-      csvData: csvDataText || null,
-      customWebhookUrl: discordWebhookUrl,
-    });
+    let discordSent = false;
+    let discordError = '';
+    if (discordWebhookUrl || process.env.DISCORD_WEBHOOK_URL) {
+      const dRes = await sendToDiscord({
+        content: contentText,
+        base64Image: rawImage.startsWith('data:') ? rawImage : null,
+        csvData: csvDataText || null,
+        customWebhookUrl: discordWebhookUrl,
+      });
+      if (dRes && dRes.messageId) {
+        discordSent = true;
+      } else {
+        discordError = 'Discord送信に失敗しました（Webhook URLを確認してください）';
+      }
+    }
 
     // ③ Gemini AI 解析 ＆ Todoist 自動登録 ＆ カレンダーリンク通知（ブラウザ入力キー優先）
-    const aiContent = csvDataText
-      ? `${contentText}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvDataText}`
-      : contentText;
+    let aiAnalyzed = false;
+    let aiError = '';
+    if (geminiApiKey || process.env.GEMINI_API_KEY) {
+      const aiContent = csvDataText
+        ? `${contentText}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvDataText}`
+        : contentText;
 
-    const analysis = await analyzeMemo(
-      aiContent,
-      rawImage.startsWith('data:') ? rawImage : null,
-      geminiApiKey
-    );
-    if (analysis) {
-      await sendAiAnalysisToDiscord(analysis, {
-        customWebhookUrl: discordWebhookUrl,
-        customTodoistToken: todoistToken,
-      });
+      const analysis = await analyzeMemo(
+        aiContent,
+        rawImage.startsWith('data:') ? rawImage : null,
+        geminiApiKey
+      );
+      if (analysis) {
+        aiAnalyzed = true;
+        await sendAiAnalysisToDiscord(analysis, {
+          customWebhookUrl: discordWebhookUrl,
+          customTodoistToken: todoistToken,
+        });
+      } else {
+        aiError = 'Gemini AI解析に失敗しました（APIキーまたはモデル制限を確認してください）';
+      }
     }
 
     return NextResponse.json({
       ...savedNote,
       cloudSynced: !!apiUrl,
-      aiAnalyzed: !!analysis,
+      discordSent,
+      discordError,
+      aiAnalyzed,
+      aiError,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'メモ保存中にエラーが発生しました';
