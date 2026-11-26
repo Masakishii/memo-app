@@ -1,5 +1,3 @@
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 export interface AnalysisResult {
   mode: 'expense' | 'construction' | 'schedule' | 'general';
   category: string;
@@ -7,154 +5,120 @@ export interface AnalysisResult {
   purpose: string;
   summary: string;
   todos: string[];
+  schedule?: {
+    title: string;
+    start: string;
+    end: string;
+  } | null;
   expense?: {
-    date: string;
     store: string;
     amount: number;
     tax: number;
-  };
+  } | null;
   construction?: {
     equipment: string[];
     safety_check: string;
-    next_step: string;
-  };
-  schedule?: {
-    title: string;
-    start: string; // YYYYMMDDTHHMMSS
-    end: string;   // YYYYMMDDTHHMMSS
-  };
+  } | null;
 }
 
-export interface AnalyzeMemoResponse {
-  result: AnalysisResult | null;
-  error?: string;
-}
-
-export async function analyzeMemoWithDetail(
-  content?: string,
+export async function analyzeMemo(
+  content: string,
   base64Image?: string | null,
   customApiKey?: string
-): Promise<AnalyzeMemoResponse> {
+): Promise<AnalysisResult | null> {
   const apiKey = (customApiKey || process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
-    return { result: null, error: 'Gemini APIキーが未設定です' };
+    console.error('GEMINI_API_KEY is missing');
+    return null;
   }
 
   try {
-    const parts: Array<Record<string, unknown>> = [];
+    const todayJst = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+    const parts: Record<string, unknown>[] = [
+      {
+        text: `あなたは現場管理・業務管理アシスタントです。現在の日付は ${todayJst} (JST) です。
+以下のメモ（または添付画像・レシート・現場写真・CSVデータ）を解析し、必ず次のJSON形式のみで出力してください（Markdownの\`\`\`json等は不要）。
+
+{
+  "mode": "expense | construction | schedule | general のいずれか1つ",
+  "category": "分類名（例: 現場作業, 資材・経費, 打ち合わせ, 安全確認, プライベート）",
+  "tags": ["関連キーワード1", "関連キーワード2"],
+  "purpose": "メモの趣旨・目的（1行）",
+  "summary": "要点の要約または画像の文字起こし",
+  "todos": ["抽出したTodoタスク1", "タスク2"],
+  "schedule": {
+    "title": "予定タイトル（予定がある場合のみ、なければnull）",
+    "start": "YYYYMMDDTHHMMSS",
+    "end": "YYYYMMDDTHHMMSS"
+  },
+  "expense": {
+    "store": "店名（レシート・経費の場合のみ、なければnull）",
+    "amount": 0,
+    "tax": 0
+  },
+  "construction": {
+    "equipment": ["使用機材・資材（現場メモの場合のみ）"],
+    "safety_check": "安全確認事項・注意点"
+  }
+}
+
+【メモ内容】
+${content || '（添付画像を参照）'}`,
+      },
+    ];
 
     if (base64Image && base64Image.startsWith('data:')) {
-      const match = base64Image.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      const match = base64Image.match(/^data:([^;]+);base64,(.+)$/);
       if (match) {
         parts.push({
-          inline_data: {
-            mime_type: match[1],
+          inlineData: {
+            mimeType: match[1],
             data: match[2],
           },
         });
       }
     }
 
-    const now = new Date();
-    const currentDate = now.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
-
-    const promptText = `
-あなたは建設現場・オフィス・日常の業務をサポートする優秀なAIアシスタントです。
-入力されたテキストや画像を解析し、内容から最も適切な「モード（mode）」を自動判定して、以下のJSONフォーマットで出力してください。
-
-【重要：日時計算について】
-現在の日時は「${currentDate}」です。
-「明日」「来週」「明後日」といった相対的な表現は、必ずこの現在日時を基準にして正確な日付に計算して出力してください。
-
-【解析・抽出ルール】
-1. mode: expense(領収書/金額), construction(現場/図面/資材), schedule(予定/日時), general(一般)
-2. purpose: このメモの「趣旨・一番伝えたいこと」を1〜2文で簡潔に記載してください。
-3. tags: Discordでの後日検索用に、内容に関連するキーワードタグを3〜6個抽出してください（記号は付けず単語のみ）。
-4. todos: ユーザーがやるべきこと、確認事項を具体的に箇条書きで抽出してください（なければ空配列）。
-5. schedule: 日時や予定があればタイトルと「開始日時(start)」「終了日時(end)」を抽出。
-   ※日時は必ず "YYYYMMDDTHHMMSS" の形式（例: 午後7時なら 20261025T190000）。終了時間が不明な場合は開始時間の1時間後に設定してください。終日予定の場合は時間を T000000 と T235959 にしてください。
-
-【JSON出力フォーマット（これ以外のテキストは出力しないこと）】
-{
-  "mode": "construction",
-  "category": "作業工程",
-  "tags": ["解体工事", "要確認"],
-  "purpose": "メモの趣旨",
-  "summary": "内容の全体要約",
-  "todos": ["タスク1"],
-  "expense": { "date": "", "store": "", "amount": 0, "tax": 0 },
-  "construction": { "equipment": [], "safety_check": "", "next_step": "" },
-  "schedule": { "title": "予定タイトル", "start": "20261021T090000", "end": "20261021T100000" }
-}
-`;
-
-    if (content && content.trim()) {
-      parts.push({ text: `メモ内容:\n${content}\n\n${promptText}` });
-    } else {
-      parts.push({ text: promptText });
-    }
-
-    const isOAuthToken = apiKey.startsWith('AQ.');
-    const endpoint = isOAuthToken
-      ? 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
-      : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (isOAuthToken) {
-      headers['Authorization'] = `Bearer ${apiKey}`;
-    }
-
-    let rawText = '';
-    let lastErrMsg = '';
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            contents: [{ parts }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-            },
-          }),
-        });
-        if (!res.ok) {
-          const errBody = await res.text();
-          throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 140)}`);
-        }
-        const data = await res.json();
-        rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        if (rawText) break;
-      } catch (err) {
-        lastErrMsg = err instanceof Error ? err.message : String(err);
-        if (attempt < 2) await sleep(1000);
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+          },
+        }),
       }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error('Gemini API HTTP error:', res.status, errText);
+      return null;
     }
 
-    if (!rawText) {
-      return {
-        result: null,
-        error: isOAuthToken
-          ? 'AIzaSy...形式のGoogle AI Studio APIキーを設定してください（AQ.トークンは非対応の場合があります）'
-          : `Gemini APIエラー: ${lastErrMsg || '応答が空でした'}`,
-      };
-    }
+    const data = await res.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    if (!rawText) return null;
 
-    const cleanJson = rawText.replace(/```json\n?|```/g, '').trim();
-    return { result: JSON.parse(cleanJson) as AnalysisResult };
-  } catch (error) {
+    const cleaned = rawText.replace(/```json\s*|\s*```/g, '').trim();
+    const parsed = JSON.parse(cleaned);
+
     return {
-      result: null,
-      error: `Gemini解析エラー: ${error instanceof Error ? error.message : String(error)}`,
+      mode: parsed.mode || 'general',
+      category: parsed.category || '未分類',
+      tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+      purpose: parsed.purpose || '',
+      summary: parsed.summary || '',
+      todos: Array.isArray(parsed.todos) ? parsed.todos : [],
+      schedule: parsed.schedule && parsed.schedule.title ? parsed.schedule : null,
+      expense: parsed.expense && parsed.expense.store ? parsed.expense : null,
+      construction: parsed.construction || null,
     };
+  } catch (err) {
+    console.error('analyzeMemo exception:', err);
+    return null;
   }
-}
-
-export async function analyzeMemo(
-  content?: string,
-  base64Image?: string | null,
-  customApiKey?: string
-): Promise<AnalysisResult | null> {
-  const { result } = await analyzeMemoWithDetail(content, base64Image, customApiKey);
-  return result;
 }
