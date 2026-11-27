@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { analyzeMemo } from '@/lib/gemini';
 import { sendToDiscord, sendAiAnalysisToDiscord } from '@/lib/discord';
 
@@ -39,10 +40,25 @@ async function safeJson(res: Response) {
   }
 }
 
-async function ensureSiteRegistered(apiUrl: string, siteKey: string, siteName: string) {
-  if (!apiUrl) return;
+// Cloudflare Service Binding (GENBA_SYNC) を最優先で使い、なければ通常の fetch へフォールバック
+async function fetchGenbaSync(path: string, apiUrl: string, init?: RequestInit): Promise<Response | null> {
   try {
-    await fetch(`${apiUrl}/api/sites/register`, {
+    const { env } = getCloudflareContext();
+    const binding = (env as { GENBA_SYNC?: { fetch: typeof fetch } })?.GENBA_SYNC;
+    if (binding) {
+      return await binding.fetch(`https://genba-sync.internal${path}`, init);
+    }
+  } catch {
+    // ローカル開発環境など getCloudflareContext が使えない場合は通常 fetch へ
+  }
+
+  if (!apiUrl) return null;
+  return await fetch(`${apiUrl}${path}`, init);
+}
+
+async function ensureSiteRegistered(apiUrl: string, siteKey: string, siteName: string) {
+  try {
+    await fetchGenbaSync('/api/sites/register', apiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -59,32 +75,31 @@ async function ensureSiteRegistered(apiUrl: string, siteKey: string, siteName: s
 export async function GET(request: NextRequest) {
   const { apiUrl, siteKey, siteName } = getRequestConfig(request);
 
-  if (!apiUrl) {
-    return NextResponse.json([]);
-  }
-
   try {
-    let res = await fetch(`${apiUrl}/api/notes`, {
+    let res = await fetchGenbaSync('/api/notes', apiUrl, {
       method: 'GET',
       headers: { 'X-Site-Key': siteKey },
       cache: 'no-store',
     });
 
+    if (!res) {
+      return NextResponse.json([]);
+    }
+
     if (res.status === 403) {
       await ensureSiteRegistered(apiUrl, siteKey, siteName);
-      res = await fetch(`${apiUrl}/api/notes`, {
+      res = await fetchGenbaSync('/api/notes', apiUrl, {
         method: 'GET',
         headers: { 'X-Site-Key': siteKey },
         cache: 'no-store',
       });
     }
 
-    const data = await safeJson(res);
-    if (!res.ok) {
-      // Cloudflare Worker間 1042 エラー時は空配列を返して画面エラーを防ぐ
+    if (!res || !res.ok) {
       return NextResponse.json([]);
     }
 
+    const data = await safeJson(res);
     const notes = Array.isArray(data) ? data : Array.isArray(data?.notes) ? data.notes : [];
     return NextResponse.json(notes);
   } catch {
@@ -110,17 +125,27 @@ export async function POST(request: NextRequest) {
       created_at: new Date().toISOString(),
     };
 
-    // ① Cloudflare 同期サーバーへの保存（1042エラー等が出てもAI解析は止めずに続行）
+    // ① Cloudflare D1 同期サーバーへ直通パイプで保存（万一失敗しても AI 解析・Discord は止めない）
     let cloudSynced = false;
-    if (apiUrl) {
-      try {
-        const payload = JSON.stringify({
-          content: contentText,
-          image: rawImage,
-          csvData: csvDataText,
-        });
+    try {
+      const payload = JSON.stringify({
+        content: contentText,
+        image: rawImage,
+        csvData: csvDataText,
+      });
 
-        let res = await fetch(`${apiUrl}/api/notes`, {
+      let res = await fetchGenbaSync('/api/notes', apiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Site-Key': siteKey,
+        },
+        body: payload,
+      });
+
+      if (res && res.status === 403) {
+        await ensureSiteRegistered(apiUrl, siteKey, siteName);
+        res = await fetchGenbaSync('/api/notes', apiUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -128,27 +153,17 @@ export async function POST(request: NextRequest) {
           },
           body: payload,
         });
+      }
 
-        if (res.status === 403) {
-          await ensureSiteRegistered(apiUrl, siteKey, siteName);
-          res = await fetch(`${apiUrl}/api/notes`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Site-Key': siteKey,
-            },
-            body: payload,
-          });
-        }
-
+      if (res) {
         const data = await safeJson(res);
         if (res.ok && data?.ok !== false && !data?.error) {
           savedNote = data;
           cloudSynced = true;
         }
-      } catch {
-        // 同期失敗時もローカル返却＋AI解析を続行
       }
+    } catch {
+      // 同期失敗時も後続の Discord / Gemini AI を続行
     }
 
     // ② Discord Webhook へ画像・CSV付きで送信
@@ -215,15 +230,15 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: '削除対象のIDが指定されていません' }, { status: 400 });
   }
 
-  if (!apiUrl) {
-    return NextResponse.json({ ok: true, deleted: id });
-  }
-
   try {
-    const res = await fetch(`${apiUrl}/api/notes?id=${encodeURIComponent(id)}`, {
+    const res = await fetchGenbaSync(`/api/notes?id=${encodeURIComponent(id)}`, apiUrl, {
       method: 'DELETE',
       headers: { 'X-Site-Key': siteKey },
     });
+
+    if (!res) {
+      return NextResponse.json({ ok: true, deleted: id });
+    }
 
     const data = await safeJson(res);
     if (!res.ok || data?.ok === false) {
