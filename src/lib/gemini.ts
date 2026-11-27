@@ -19,6 +19,7 @@ export interface AnalysisResult {
     equipment: string[];
     safety_check: string;
   } | null;
+  errorDetail?: string;
 }
 
 export async function analyzeMemo(
@@ -28,7 +29,6 @@ export async function analyzeMemo(
 ): Promise<AnalysisResult | null> {
   const apiKey = (customApiKey || process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
-    console.error('GEMINI_API_KEY is missing');
     return null;
   }
 
@@ -37,7 +37,7 @@ export async function analyzeMemo(
     const parts: Record<string, unknown>[] = [
       {
         text: `あなたは現場管理・業務管理アシスタントです。現在の日付は ${todayJst} (JST) です。
-以下のメモ（または添付画像・レシート・現場写真・CSVデータ）を解析し、必ず次のJSON形式のみで出力してください（Markdownの\`\`\`json等は不要）。
+以下のメモ（または添付画像・レシート・現場写真・CSVデータ）を解析し、必ず次のJSON形式のみで出力してください。
 
 {
   "mode": "expense | construction | schedule | general のいずれか1つ",
@@ -95,13 +95,30 @@ ${content || '（添付画像を参照）'}`,
 
     if (!res.ok) {
       const errText = await res.text();
-      console.error('Gemini API HTTP error:', res.status, errText);
-      return null;
+      return {
+        mode: 'general',
+        category: 'エラー',
+        tags: [],
+        purpose: '',
+        summary: '',
+        todos: [],
+        errorDetail: `HTTP ${res.status}: ${errText.slice(0, 200)}`,
+      };
     }
 
     const data = await res.json();
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!rawText) return null;
+    if (!rawText) {
+      return {
+        mode: 'general',
+        category: 'エラー',
+        tags: [],
+        purpose: '',
+        summary: '',
+        todos: [],
+        errorDetail: `空レスポンス: ${JSON.stringify(data).slice(0, 200)}`,
+      };
+    }
 
     const cleaned = rawText.replace(/```json\s*|\s*```/g, '').trim();
     const parsed = JSON.parse(cleaned);
@@ -118,7 +135,14 @@ ${content || '（添付画像を参照）'}`,
       construction: parsed.construction || null,
     };
   } catch (err) {
-    console.error('analyzeMemo exception:', err);
-    return null;
+    return {
+      mode: 'general',
+      category: 'エラー',
+      tags: [],
+      purpose: '',
+      summary: '',
+      todos: [],
+      errorDetail: err instanceof Error ? err.message : String(err),
+    };
   }
 }

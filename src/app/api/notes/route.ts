@@ -40,7 +40,6 @@ async function safeJson(res: Response) {
   }
 }
 
-// Cloudflare Service Binding (GENBA_SYNC) を最優先で使い、なければ通常の fetch へフォールバック
 async function fetchGenbaSync(path: string, apiUrl: string, init?: RequestInit): Promise<Response | null> {
   try {
     const { env } = getCloudflareContext();
@@ -49,7 +48,7 @@ async function fetchGenbaSync(path: string, apiUrl: string, init?: RequestInit):
       return await binding.fetch(`https://genba-sync.internal${path}`, init);
     }
   } catch {
-    // ローカル開発環境など getCloudflareContext が使えない場合は通常 fetch へ
+    // ローカル環境などでは通常 fetch へフォールバック
   }
 
   if (!apiUrl) return null;
@@ -125,7 +124,7 @@ export async function POST(request: NextRequest) {
       created_at: new Date().toISOString(),
     };
 
-    // ① Cloudflare D1 同期サーバーへ直通パイプで保存（万一失敗しても AI 解析・Discord は止めない）
+    // ① Cloudflare D1 同期サーバーへ保存
     let cloudSynced = false;
     try {
       const payload = JSON.stringify({
@@ -163,7 +162,7 @@ export async function POST(request: NextRequest) {
         }
       }
     } catch {
-      // 同期失敗時も後続の Discord / Gemini AI を続行
+      // 同期失敗時も後続処理を続行
     }
 
     // ② Discord Webhook へ画像・CSV付きで送信
@@ -196,14 +195,14 @@ export async function POST(request: NextRequest) {
         rawImage.startsWith('data:') ? rawImage : null,
         geminiApiKey
       );
-      if (analysis) {
+      if (analysis && !analysis.errorDetail) {
         aiAnalyzed = true;
         await sendAiAnalysisToDiscord(analysis, {
           customWebhookUrl: discordWebhookUrl,
           customTodoistToken: todoistToken,
         });
       } else {
-        aiError = 'Gemini AI解析に失敗しました（APIキーまたはモデル制限を確認してください）';
+        aiError = analysis?.errorDetail || 'Gemini AI解析に失敗しました';
       }
     }
 
