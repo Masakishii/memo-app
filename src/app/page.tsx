@@ -30,15 +30,18 @@ interface SharedMediaItem {
   taken_at?: string;
 }
 
+type SpaceCategory = 'private' | 'common' | 'site' | 'deleted';
+
 interface SavedSpaceEntry {
   siteKey: string;
   siteName: string;
+  category?: SpaceCategory;
   isPrivate?: boolean;
 }
 
 interface AppBrowserSettings {
   syncUrl: string;
-  aiWorkerUrl: string; // 将来VPS用のAI処理エンドポイント（X-Ai-Worker-Url）
+  aiWorkerUrl: string;
   siteKey: string;
   siteName: string;
   discordWebhookUrl: string;
@@ -61,6 +64,50 @@ const STORAGE_KEY_LOCAL_NOTES = 'logmemo_local_notes_cache_v1';
 const STORAGE_KEY_ANALYZED_MAP = 'logmemo_analyzed_notes_map_v1';
 const DEFAULT_SYNC_URL = '';
 const DEFAULT_PRIVATE_KEY = 'private_main_2026';
+const COMMON_SITE_KEY = 'COMMON_SHARED_POOL';
+
+function buildDefaultSpaces(): SavedSpaceEntry[] {
+  return [
+    {
+      siteKey: DEFAULT_PRIVATE_KEY,
+      siteName: '🏠 プライベートメモ',
+      category: 'private',
+      isPrivate: true,
+    },
+    {
+      siteKey: COMMON_SITE_KEY,
+      siteName: '🌐 現場共通メモ',
+      category: 'common',
+      isPrivate: false,
+    },
+  ];
+}
+
+function normalizeSpaces(rawList?: SavedSpaceEntry[]): SavedSpaceEntry[] {
+  const base = buildDefaultSpaces();
+  if (!Array.isArray(rawList)) return base;
+
+  const map = new Map<string, SavedSpaceEntry>();
+  for (const item of base) {
+    map.set(item.siteKey, item);
+  }
+
+  for (const sp of rawList) {
+    if (!sp || !sp.siteKey) continue;
+    let cat: SpaceCategory = sp.category || 'site';
+    if (sp.siteKey === DEFAULT_PRIVATE_KEY || sp.isPrivate) cat = 'private';
+    else if (sp.siteKey === COMMON_SITE_KEY) cat = 'common';
+
+    map.set(sp.siteKey, {
+      siteKey: sp.siteKey,
+      siteName: sp.siteName || sp.siteKey,
+      category: cat,
+      isPrivate: cat === 'private',
+    });
+  }
+
+  return Array.from(map.values());
+}
 
 function extractNoteImages(note: Note): string[] {
   if (Array.isArray(note.image_urls) && note.image_urls.length > 0) {
@@ -1179,13 +1226,11 @@ export default function App() {
     syncUrl: DEFAULT_SYNC_URL,
     aiWorkerUrl: '',
     siteKey: DEFAULT_PRIVATE_KEY,
-    siteName: '🏠 プライベート（個人メモ）',
+    siteName: '🏠 プライベートメモ',
     discordWebhookUrl: '',
     todoistToken: '',
     geminiApiKey: '',
-    savedSpaces: [
-      { siteKey: DEFAULT_PRIVATE_KEY, siteName: '🏠 プライベート（個人メモ）', isPrivate: true },
-    ],
+    savedSpaces: buildDefaultSpaces(),
   });
   const [draftSettings, setDraftSettings] = useState<AppBrowserSettings>(settings);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -1207,7 +1252,6 @@ export default function App() {
   const [progressSteps, setProgressSteps] = useState<ProgressStepItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 複数画像の拡大スライドモーダル
   const [lightboxState, setLightboxState] = useState<{ urls: string[]; index: number } | null>(null);
 
   const [showTableEditor, setShowTableEditor] = useState(false);
@@ -1238,18 +1282,20 @@ export default function App() {
         syncUrl: DEFAULT_SYNC_URL,
         aiWorkerUrl: '',
         siteKey: DEFAULT_PRIVATE_KEY,
-        siteName: '🏠 プライベート（個人メモ）',
+        siteName: '🏠 プライベートメモ',
         discordWebhookUrl: '',
         todoistToken: '',
         geminiApiKey: '',
-        savedSpaces: [
-          { siteKey: DEFAULT_PRIVATE_KEY, siteName: '🏠 プライベート（個人メモ）', isPrivate: true },
-        ],
+        savedSpaces: buildDefaultSpaces(),
       };
 
       if (savedRaw) {
         const parsed = JSON.parse(savedRaw);
-        loaded = { ...loaded, ...parsed };
+        loaded = {
+          ...loaded,
+          ...parsed,
+          savedSpaces: normalizeSpaces(parsed.savedSpaces),
+        };
       }
 
       for (const k of ['mamezu_studio_cloud_cfg_v1', 'genba_cloud_sync_config_v1', 'genba_fieldnote_cloud_sync_v1']) {
@@ -1266,12 +1312,13 @@ export default function App() {
           p.savedSites.forEach((st: { siteKey?: string; siteName?: string }) => {
             if (
               st.siteKey &&
-              st.siteKey !== 'COMMON_SHARED_POOL' &&
+              st.siteKey !== COMMON_SITE_KEY &&
               !loaded.savedSpaces.some((x) => x.siteKey === st.siteKey)
             ) {
               loaded.savedSpaces.push({
                 siteKey: st.siteKey,
                 siteName: `🏗️ ${st.siteName || st.siteKey}`,
+                category: 'site',
                 isPrivate: false,
               });
             }
@@ -1279,6 +1326,7 @@ export default function App() {
         }
       }
 
+      loaded.savedSpaces = normalizeSpaces(loaded.savedSpaces);
       setSettings(loaded);
       setDraftSettings(loaded);
     } catch {
@@ -1299,10 +1347,14 @@ export default function App() {
   }, []);
 
   const persistSettings = (next: AppBrowserSettings) => {
-    setSettings(next);
-    setDraftSettings(next);
+    const normalizedNext = {
+      ...next,
+      savedSpaces: normalizeSpaces(next.savedSpaces),
+    };
+    setSettings(normalizedNext);
+    setDraftSettings(normalizedNext);
     try {
-      localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(next));
+      localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(normalizedNext));
     } catch {
       // ignore
     }
@@ -1393,12 +1445,24 @@ export default function App() {
     const cleanKey = draftSettings.siteKey.trim() || DEFAULT_PRIVATE_KEY;
     const cleanName = draftSettings.siteName.trim() || cleanKey;
 
+    let defaultCat: SpaceCategory = 'site';
+    if (cleanKey === DEFAULT_PRIVATE_KEY) defaultCat = 'private';
+    else if (cleanKey === COMMON_SITE_KEY) defaultCat = 'common';
+
     const updatedSpaces = [...draftSettings.savedSpaces];
     const existingIdx = updatedSpaces.findIndex((s) => s.siteKey === cleanKey);
     if (existingIdx >= 0) {
-      updatedSpaces[existingIdx] = { ...updatedSpaces[existingIdx], siteName: cleanName };
+      updatedSpaces[existingIdx] = {
+        ...updatedSpaces[existingIdx],
+        siteName: cleanName,
+      };
     } else {
-      updatedSpaces.push({ siteKey: cleanKey, siteName: cleanName, isPrivate: false });
+      updatedSpaces.push({
+        siteKey: cleanKey,
+        siteName: cleanName,
+        category: defaultCat,
+        isPrivate: defaultCat === 'private',
+      });
     }
 
     const nextSettings: AppBrowserSettings = {
@@ -1407,12 +1471,13 @@ export default function App() {
       aiWorkerUrl: cleanWorkerUrl,
       siteKey: cleanKey,
       siteName: cleanName,
-      savedSpaces: updatedSpaces,
+      savedSpaces: normalizeSpaces(updatedSpaces),
     };
     persistSettings(nextSettings);
     setShowSettingsModal(false);
   };
 
+  // クラウドから現場一覧を取得し、削除された現場を自動で「削除済み現場（deleted）」へ振り分け
   const handleSyncSpacesFromCloud = async () => {
     const base = draftSettings.syncUrl.trim().replace(/\/+$/, '');
     if (!base) return;
@@ -1421,24 +1486,73 @@ export default function App() {
       const data = await res.json();
       if (!data?.ok || !Array.isArray(data.sites)) return;
 
-      const merged = [...draftSettings.savedSpaces];
+      const activeCloudKeys = new Set<string>(
+        data.sites
+          .map((s: { site_key?: string }) => String(s.site_key || '').trim())
+          .filter(Boolean)
+      );
+
+      const updated = draftSettings.savedSpaces.map((sp) => {
+        if (sp.category === 'private' || sp.category === 'common') return sp;
+        if (sp.siteKey === DEFAULT_PRIVATE_KEY || sp.siteKey === COMMON_SITE_KEY) return sp;
+
+        if (!activeCloudKeys.has(sp.siteKey)) {
+          const cleanLabel = sp.siteName.replace(/^(🏗️|📦)\s*/, '');
+          return {
+            ...sp,
+            siteName: `📦 ${cleanLabel}（削除済）`,
+            category: 'deleted' as SpaceCategory,
+          };
+        }
+        return sp;
+      });
+
       data.sites.forEach((s: { site_key?: string; site_name?: string }) => {
-        if (
-          s.site_key &&
-          s.site_key !== 'COMMON_SHARED_POOL' &&
-          !merged.some((x) => x.siteKey === s.site_key)
-        ) {
-          merged.push({
-            siteKey: s.site_key,
-            siteName: `🏗️ ${s.site_name || s.site_key}`,
+        const key = String(s.site_key || '').trim();
+        if (!key || key === COMMON_SITE_KEY || key === DEFAULT_PRIVATE_KEY) return;
+
+        const existing = updated.find((x) => x.siteKey === key);
+        const label = `🏗️ ${s.site_name || key}`;
+        if (!existing) {
+          updated.push({
+            siteKey: key,
+            siteName: label,
+            category: 'site',
             isPrivate: false,
           });
+        } else if (existing.category === 'deleted') {
+          existing.category = 'site';
+          existing.siteName = label;
         }
       });
-      setDraftSettings({ ...draftSettings, savedSpaces: merged });
+
+      setDraftSettings({
+        ...draftSettings,
+        savedSpaces: normalizeSpaces(updated),
+      });
     } catch {
       // ignore
     }
+  };
+
+  const toggleSpaceArchiveStatus = (targetKey: string) => {
+    const updated = draftSettings.savedSpaces.map((sp) => {
+      if (sp.siteKey !== targetKey) return sp;
+      if (sp.category === 'private' || sp.category === 'common') return sp;
+
+      const nextCat: SpaceCategory = sp.category === 'deleted' ? 'site' : 'deleted';
+      const baseLabel = sp.siteName.replace(/^(🏗️|📦)\s*/, '').replace(/（削除済）$/, '');
+      return {
+        ...sp,
+        category: nextCat,
+        siteName: nextCat === 'deleted' ? `📦 ${baseLabel}（削除済）` : `🏗️ ${baseLabel}`,
+      };
+    });
+
+    setDraftSettings({
+      ...draftSettings,
+      savedSpaces: normalizeSpaces(updated),
+    });
   };
 
   const openMamezuPicker = async () => {
@@ -1501,7 +1615,6 @@ export default function App() {
     if (tableRows[0].length > 1) setTableRows(tableRows.map((row) => row.slice(0, -1)));
   };
 
-  // スピンアウト実行される非同期AI解析
   const runAiSpinout = async (
     savedContent: string,
     liteImages: string[],
@@ -1572,14 +1685,12 @@ export default function App() {
     }
   };
 
-  // 履歴一覧の個別メモに対する「後追いAI解析」
   const handleRetroAnalyzeNote = async (note: Note) => {
     if (analyzingNoteIds.includes(note.id)) return;
     const noteImgs = extractNoteImages(note);
     await runAiSpinout(note.content || '', noteImgs, note.csv_data || null, settings, note.id);
   };
 
-  // 未解析メモを一括で順次AI解析
   const handleBatchAnalyzeUnprocessed = async () => {
     const targets = safeNotes.filter((n) => !analyzedMap[n.id]);
     if (targets.length === 0 || batchAnalyzing) return;
@@ -1639,14 +1750,13 @@ export default function App() {
       const resData = await res.json().catch(() => ({}));
       const savedNoteId = String(resData?.id || fallbackLocalId);
 
-      // サーバー経由でDiscord送信できなかった場合、ブラウザから高画質画像を直接Webhook送信
       let discordOk = !!resData?.discordSent;
       if (!discordOk && snapshotSettings.discordWebhookUrl.trim()) {
         try {
           const fd = new FormData();
           const bodyMsg = savedContent
-            ? `📝 **【LogMemo】**\n${savedContent}`
-            : `📷 **【LogMemo 画像メモ (${highResList.length}枚)】**`;
+            ? `📝 **【${snapshotSettings.siteName}】**\n${savedContent}`
+            : `📷 **【${snapshotSettings.siteName} 画像 (${highResList.length}枚)】**`;
           fd.append('content', bodyMsg);
           for (let i = 0; i < highResList.length; i++) {
             const imgBlob = await (await fetch(highResList[i])).blob();
@@ -1698,7 +1808,6 @@ export default function App() {
           : { label: '🤖 AI解析', state: 'skip', detail: 'OFF(後追い可)' },
       ]);
 
-      // 保存完了後、AIを待たず即座に入力欄をクリアして次のメモ入力を可能にする
       setContent('');
       setImages([]);
       setShowTableEditor(false);
@@ -1710,7 +1819,6 @@ export default function App() {
       if (fileInputRef.current) fileInputRef.current.value = '';
       setLoading(false);
 
-      // AI処理はスピンアウトしてバックグラウンド実行
       if (shouldRunAi) {
         void runAiSpinout(savedContent, liteList, csvPayload, snapshotSettings, savedNoteId);
       }
@@ -1749,6 +1857,13 @@ export default function App() {
     settings.todoistToken,
     settings.geminiApiKey,
   ].filter((v) => v.trim().length > 0).length;
+
+  const privateSpaces = settings.savedSpaces.filter((s) => s.category === 'private');
+  const commonSpaces = settings.savedSpaces.filter((s) => s.category === 'common');
+  const activeSiteSpaces = settings.savedSpaces.filter((s) => s.category === 'site' || !s.category);
+  const deletedSiteSpaces = settings.savedSpaces.filter((s) => s.category === 'deleted');
+  const currentSpace = settings.savedSpaces.find((s) => s.siteKey === settings.siteKey);
+  const isDeletedSpace = currentSpace?.category === 'deleted';
 
   return (
     <main className="max-w-2xl mx-auto px-4 py-6 min-h-screen text-gray-800 bg-white">
@@ -1836,22 +1951,61 @@ export default function App() {
               </span>
             )}
           </div>
-          <p className="text-xs text-gray-500 mt-0.5">プライベート ＆ 現場メモ ＆ AIタスク抽出ハブ</p>
+          <p className="text-xs text-gray-500 mt-0.5">プライベート ＆ 現場共通 ＆ 現場別メモハブ</p>
         </div>
 
         <div className="flex items-center gap-1.5">
           <select
             value={settings.siteKey}
             onChange={(e) => handleQuickSwitchSpace(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-bold text-slate-800 max-w-[165px] truncate outline-none cursor-pointer"
-            title="プライベート用IDと現場IDを切り替え"
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold max-w-[195px] truncate outline-none cursor-pointer ${
+              isDeletedSpace
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : currentSpace?.category === 'common'
+                  ? 'bg-cyan-50 border-cyan-300 text-cyan-900'
+                  : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
+            }`}
+            title="プライベート用・現場共通・現場ごとのメモスペースを切り替え"
           >
-            {settings.savedSpaces.map((sp) => (
-              <option key={sp.siteKey} value={sp.siteKey}>
-                {sp.siteName}
-              </option>
-            ))}
-            <option value="__OPEN_SETTINGS__">＋ 新しいIDを追加・管理...</option>
+            <optgroup label="── プライベート ──">
+              {privateSpaces.map((sp) => (
+                <option key={sp.siteKey} value={sp.siteKey}>
+                  {sp.siteName}
+                </option>
+              ))}
+            </optgroup>
+
+            <optgroup label="── 現場共通 ──">
+              {commonSpaces.map((sp) => (
+                <option key={sp.siteKey} value={sp.siteKey}>
+                  {sp.siteName}
+                </option>
+              ))}
+            </optgroup>
+
+            {activeSiteSpaces.length > 0 && (
+              <optgroup label="── 現場ごとのメモ ──">
+                {activeSiteSpaces.map((sp) => (
+                  <option key={sp.siteKey} value={sp.siteKey}>
+                    {sp.siteName}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+
+            {deletedSiteSpaces.length > 0 && (
+              <optgroup label="── 削除・完了した現場 ──">
+                {deletedSiteSpaces.map((sp) => (
+                  <option key={sp.siteKey} value={sp.siteKey}>
+                    {sp.siteName}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+
+            <optgroup label="── 管理 ──">
+              <option value="__OPEN_SETTINGS__">＋ 新しいIDを追加・管理...</option>
+            </optgroup>
           </select>
 
           <button
@@ -1861,15 +2015,21 @@ export default function App() {
               setShowSettingsModal(true);
             }}
             className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 shrink-0 shadow-2xs"
-            title="APIキー・Webhook・ID・VPS設定"
+            title="APIキー・Webhook・スペースID・VPS設定"
           >
-            <span>⚙️ API・ID設定</span>
+            <span>⚙️ 設定</span>
             <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
               {configuredApiCount}/3
             </span>
           </button>
         </div>
       </header>
+
+      {isDeletedSpace && (
+        <div className="mb-3 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center justify-between">
+          <span>📦 この現場は「削除・完了した現場」としてアーカイブ保管中です</span>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="bg-white rounded-2xl p-4 shadow-sm border border-gray-200 space-y-3">
         {statusBanner && (
@@ -1891,7 +2051,7 @@ export default function App() {
           <textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="メモを入力...（駐車場・KY・資材発注・日報・緊急連絡・レシート自動解析）"
+            placeholder={`「${settings.siteName}」にメモを入力...（駐車場・KY・資材発注・日報・緊急連絡・レシート自動解析）`}
             rows={3}
             className="w-full p-3 pr-11 rounded-xl border border-gray-100 bg-gray-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 resize-none text-sm placeholder:text-gray-400"
           />
@@ -1952,7 +2112,6 @@ export default function App() {
           </div>
         )}
 
-        {/* 複数画像のサムネイルプレビュー */}
         {images.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {images.map((item, idx) => (
@@ -2086,7 +2245,7 @@ export default function App() {
       <section className="mt-8 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400">
           <span className="font-medium text-gray-500">
-            直近のメモ履歴（{settings.siteName}）
+            メモ履歴（{settings.siteName}）
           </span>
           <div className="flex items-center gap-2">
             {unprocessedCount > 0 && (
@@ -2111,7 +2270,7 @@ export default function App() {
           <div className="text-center py-8 text-xs text-gray-400">読み込み中...</div>
         ) : safeNotes.length === 0 ? (
           <div className="text-center py-8 text-xs text-gray-400 border border-dashed border-gray-200 rounded-xl">
-            このID（{settings.siteKey}）にはまだメモがありません
+            「{settings.siteName}」（{settings.siteKey}）にはまだメモがありません
           </div>
         ) : (
           <div className="space-y-3">
@@ -2186,7 +2345,6 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* 複数枚画像の横スクロールスライドプレビュー（クリックで拡大モーダル） */}
                   {noteImages.length > 0 && (
                     <div className="pt-1 space-y-1">
                       {noteImages.length > 1 && (
@@ -2222,7 +2380,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* フッター：日時 ＋ 後追いAI解析ボタン / 解析済みステータス */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-50">
                     <span className="text-[11px] text-gray-400">
                       {new Date(note.created_at).toLocaleString('ja-JP')}
@@ -2256,12 +2413,12 @@ export default function App() {
         )}
       </section>
 
-      {/* APIキー ＆ プライベートID・現場ID・将来VPS 設定モーダル */}
+      {/* APIキー ＆ 4区分スペース ＆ 将来VPS 設定モーダル */}
       {showSettingsModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3">
           <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between shrink-0">
-              <h3 className="font-bold text-sm">⚙️ APIキー ＆ プライベート・現場ID・VPS設定</h3>
+              <h3 className="font-bold text-sm">⚙️ スペース管理（プライベート・共通・現場別・削除済）＆ API設定</h3>
               <button
                 type="button"
                 onClick={() => setShowSettingsModal(false)}
@@ -2272,48 +2429,88 @@ export default function App() {
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-800">1. 保存先スペース（プライベートID / 現場ID）</span>
+                  <span className="font-bold text-slate-800">1. 保存先スペースの選択・追加・削除済みアーカイブ管理</span>
                   <button
                     type="button"
                     onClick={handleSyncSpacesFromCloud}
                     className="px-2 py-1 rounded bg-cyan-600 text-white text-[11px] font-bold hover:bg-cyan-700"
                   >
-                    🔄 クラウドから現場ID取得
+                    🔄 クラウドから現場ID同期
                   </button>
                 </div>
 
-                <div>
-                  <label className="block text-[11px] text-gray-500 mb-1">登録済みIDから選択</label>
-                  <select
-                    value={draftSettings.siteKey}
-                    onChange={(e) => {
-                      const found = draftSettings.savedSpaces.find((s) => s.siteKey === e.target.value);
-                      setDraftSettings({
-                        ...draftSettings,
-                        siteKey: e.target.value,
-                        siteName: found ? found.siteName : e.target.value,
-                      });
-                    }}
-                    className="w-full border border-gray-300 rounded-xl px-3 py-2 font-bold text-gray-800 bg-white"
-                  >
-                    {draftSettings.savedSpaces.map((sp) => (
-                      <option key={sp.siteKey} value={sp.siteKey}>
-                        {sp.siteName}（{sp.siteKey}）
-                      </option>
-                    ))}
-                  </select>
+                <div className="max-h-44 overflow-y-auto divide-y divide-gray-200 bg-white rounded-xl border border-gray-200">
+                  {draftSettings.savedSpaces.map((sp) => {
+                    const isSelected = draftSettings.siteKey === sp.siteKey;
+                    const catLabel =
+                      sp.category === 'private'
+                        ? 'プライベート'
+                        : sp.category === 'common'
+                          ? '現場共通'
+                          : sp.category === 'deleted'
+                            ? '削除済アーカイブ'
+                            : '稼働現場';
+                    const catBadgeClass =
+                      sp.category === 'private'
+                        ? 'bg-slate-100 text-slate-700'
+                        : sp.category === 'common'
+                          ? 'bg-cyan-100 text-cyan-800'
+                          : sp.category === 'deleted'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800';
+
+                    return (
+                      <div
+                        key={sp.siteKey}
+                        onClick={() =>
+                          setDraftSettings({
+                            ...draftSettings,
+                            siteKey: sp.siteKey,
+                            siteName: sp.siteName,
+                          })
+                        }
+                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer ${
+                          isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-gray-800 truncate">{sp.siteName}</div>
+                          <div className="text-[10px] font-mono text-gray-400 truncate">{sp.siteKey}</div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${catBadgeClass}`}>
+                            {catLabel}
+                          </span>
+                          {sp.category !== 'private' && sp.category !== 'common' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleSpaceArchiveStatus(sp.siteKey);
+                              }}
+                              className="px-2 py-0.5 rounded border border-gray-300 bg-white hover:bg-gray-100 text-[10px] font-bold text-gray-600"
+                              title="稼働現場と削除済み現場を切り替え"
+                            >
+                              {sp.category === 'deleted' ? '↩️ 稼働に戻す' : '📦 削除済へ'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   <div>
-                    <label className="block text-[11px] text-gray-500 mb-1">IDキー（新規入力で追加可）</label>
+                    <label className="block text-[11px] text-gray-500 mb-1">スペースIDキー（新規入力で追加可）</label>
                     <input
                       type="text"
                       value={draftSettings.siteKey}
                       onChange={(e) => setDraftSettings({ ...draftSettings, siteKey: e.target.value })}
-                      placeholder="例: private_main_2026"
+                      placeholder="例: site_2026_01"
                       className="w-full border border-gray-300 rounded-xl px-3 py-2 font-mono font-bold text-gray-900 bg-white"
                     />
                   </div>
@@ -2323,7 +2520,7 @@ export default function App() {
                       type="text"
                       value={draftSettings.siteName}
                       onChange={(e) => setDraftSettings({ ...draftSettings, siteName: e.target.value })}
-                      placeholder="例: 🏠 プライベート"
+                      placeholder="例: 🏗️ ○○新築工事"
                       className="w-full border border-gray-300 rounded-xl px-3 py-2 text-gray-900 bg-white"
                     />
                   </div>
@@ -2444,7 +2641,7 @@ export default function App() {
                 <div className="text-center py-10 text-xs text-gray-400">読み込み中...</div>
               ) : !settings.syncUrl.trim() ? (
                 <div className="text-center py-10 text-xs text-gray-400">
-                  「⚙️ API・ID設定」で Cloudflare 同期サーバーURL を入力すると豆図・写真プールを読み込めます
+                  「⚙️ 設定」で Cloudflare 同期サーバーURL を入力すると豆図・写真プールを読み込めます
                 </div>
               ) : mamezuList.length === 0 ? (
                 <div className="text-center py-10 text-xs text-gray-400">
