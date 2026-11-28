@@ -79,22 +79,40 @@ ${content || '（添付画像を参照）'}`,
       }
     }
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
-    );
+    const models = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+    let res: Response | null = null;
+    let lastErrText = '';
 
-    if (!res.ok) {
-      const errText = await res.text();
+    for (const model of models) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts }],
+              generationConfig: {
+                responseMimeType: 'application/json',
+              },
+            }),
+          }
+        );
+
+        if (res.ok) break;
+        lastErrText = `HTTP ${res.status} (${model}): ${(await res.text()).slice(0, 150)}`;
+
+        // 503（一時混雑）または 429 の場合は少し待ってリトライ
+        if (res.status === 503 || res.status === 429) {
+          await new Promise((r) => setTimeout(r, 800));
+        } else {
+          break;
+        }
+      }
+      if (res && res.ok) break;
+    }
+
+    if (!res || !res.ok) {
       return {
         mode: 'general',
         category: 'エラー',
@@ -102,7 +120,7 @@ ${content || '（添付画像を参照）'}`,
         purpose: '',
         summary: '',
         todos: [],
-        errorDetail: `HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        errorDetail: lastErrText || 'Gemini API 接続エラー',
       };
     }
 
