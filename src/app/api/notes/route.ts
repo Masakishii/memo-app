@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
-import { analyzeMemo } from '@/lib/gemini';
-import { sendToDiscord, sendAiAnalysisToDiscord } from '@/lib/discord';
+import { sendToDiscord } from '@/lib/discord';
 
 function getRequestConfig(request: NextRequest) {
   const url = new URL(request.url);
@@ -25,10 +24,8 @@ function getRequestConfig(request: NextRequest) {
   ).trim();
 
   const discordWebhookUrl = (request.headers.get('X-Discord-Webhook') || '').trim();
-  const todoistToken = (request.headers.get('X-Todoist-Token') || '').trim();
-  const geminiApiKey = (request.headers.get('X-Gemini-Key') || '').trim();
 
-  return { apiUrl, siteKey, siteName, discordWebhookUrl, todoistToken, geminiApiKey };
+  return { apiUrl, siteKey, siteName, discordWebhookUrl };
 }
 
 async function safeJson(res: Response) {
@@ -48,7 +45,7 @@ async function fetchGenbaSync(path: string, apiUrl: string, init?: RequestInit):
       return await binding.fetch(`https://genba-sync.internal${path}`, init);
     }
   } catch {
-    // ローカル環境などでは通常 fetch へフォールバック
+    // ignore
   }
 
   if (!apiUrl) return null;
@@ -81,9 +78,7 @@ export async function GET(request: NextRequest) {
       cache: 'no-store',
     });
 
-    if (!res) {
-      return NextResponse.json([]);
-    }
+    if (!res) return NextResponse.json([]);
 
     if (res.status === 403) {
       await ensureSiteRegistered(apiUrl, siteKey, siteName);
@@ -94,9 +89,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    if (!res || !res.ok) {
-      return NextResponse.json([]);
-    }
+    if (!res || !res.ok) return NextResponse.json([]);
 
     const data = await safeJson(res);
     const notes = Array.isArray(data) ? data : Array.isArray(data?.notes) ? data.notes : [];
@@ -107,29 +100,36 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const { apiUrl, siteKey, siteName, discordWebhookUrl, todoistToken, geminiApiKey } =
-    getRequestConfig(request);
+  const totalStart = Date.now();
+  const { apiUrl, siteKey, siteName, discordWebhookUrl } = getRequestConfig(request);
 
   try {
     const body = await request.json();
     const contentText = String(body.content ?? '');
-    const rawImage = String(body.image ?? body.image_url ?? '');
     const csvDataText = String(body.csvData ?? body.csv_data ?? '');
+    const highResImages: string[] = Array.isArray(body.images)
+      ? body.images.filter((x: unknown) => typeof x === 'string' && x.length > 0)
+      : body.image
+        ? [String(body.image)]
+        : [];
+    const litePreviewImage = String(body.litePreview || highResImages[0] || '');
 
     let savedNote: Record<string, unknown> = {
       id: `local_${Date.now()}`,
-      content: contentText || '（画像/表のみ）',
-      image_url: rawImage || null,
+      content: contentText || (highResImages.length > 0 ? `（写真 ${highResImages.length}枚）` : '（表データ）'),
+      image_url: litePreviewImage || null,
       csv_data: csvDataText || null,
       created_at: new Date().toISOString(),
     };
 
-    // ① Cloudflare D1 同期サーバーへ保存
+    // ① D1クラウド同期（軽量プレビューURLを保存し高速化）
     let cloudSynced = false;
+    let syncError = '';
+    const syncStart = Date.now();
     try {
       const payload = JSON.stringify({
         content: contentText,
-        image: rawImage,
+        image: litePreviewImage,
         csvData: csvDataText,
       });
 
@@ -159,60 +159,43 @@ export async function POST(request: NextRequest) {
         if (res.ok && data?.ok !== false && !data?.error) {
           savedNote = data;
           cloudSynced = true;
+        } else {
+          syncError = String(data?.error || `HTTP ${res.status}`).slice(0, 60);
         }
       }
-    } catch {
-      // 同期失敗時も後続処理を続行
+    } catch (e) {
+      syncError = e instanceof Error ? e.message : '同期通信例外';
     }
+    const syncMs = Date.now() - syncStart;
 
-    // ② Discord Webhook へ画像・CSV付きで送信
+    // ② Discord Webhook へ高画質画像を複数アルバム送信
     let discordSent = false;
     let discordError = '';
+    const discordStart = Date.now();
     if (discordWebhookUrl || process.env.DISCORD_WEBHOOK_URL) {
       const dRes = await sendToDiscord({
         content: contentText,
-        base64Image: rawImage.startsWith('data:') ? rawImage : null,
+        base64Images: highResImages,
         csvData: csvDataText || null,
         customWebhookUrl: discordWebhookUrl,
       });
       if (dRes && dRes.messageId) {
         discordSent = true;
       } else {
-        discordError = 'Discord送信に失敗しました（Webhook URLを確認してください）';
+        discordError = 'Discord送信失敗';
       }
     }
-
-    // ③ Gemini AI 解析 ＆ Todoist 自動登録 ＆ カレンダーリンク通知
-    let aiAnalyzed = false;
-    let aiError = '';
-    if (geminiApiKey || process.env.GEMINI_API_KEY) {
-      const aiContent = csvDataText
-        ? `${contentText}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${csvDataText}`
-        : contentText;
-
-      const analysis = await analyzeMemo(
-        aiContent,
-        rawImage.startsWith('data:') ? rawImage : null,
-        geminiApiKey
-      );
-      if (analysis && !analysis.errorDetail) {
-        aiAnalyzed = true;
-        await sendAiAnalysisToDiscord(analysis, {
-          customWebhookUrl: discordWebhookUrl,
-          customTodoistToken: todoistToken,
-        });
-      } else {
-        aiError = analysis?.errorDetail || 'Gemini AI解析に失敗しました';
-      }
-    }
+    const discordMs = Date.now() - discordStart;
 
     return NextResponse.json({
       ...savedNote,
       cloudSynced,
+      syncError,
+      syncMs,
       discordSent,
       discordError,
-      aiAnalyzed,
-      aiError,
+      discordMs,
+      totalMs: Date.now() - totalStart,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'メモ保存中にエラーが発生しました';
@@ -235,15 +218,9 @@ export async function DELETE(request: NextRequest) {
       headers: { 'X-Site-Key': siteKey },
     });
 
-    if (!res) {
-      return NextResponse.json({ ok: true, deleted: id });
-    }
-
+    if (!res) return NextResponse.json({ ok: true, deleted: id });
     const data = await safeJson(res);
-    if (!res.ok || data?.ok === false) {
-      return NextResponse.json({ ok: true, deleted: id });
-    }
-
+    if (!res.ok || data?.ok === false) return NextResponse.json({ ok: true, deleted: id });
     return NextResponse.json(data);
   } catch {
     return NextResponse.json({ ok: true, deleted: id });
