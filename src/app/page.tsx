@@ -1,6 +1,13 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  QueuedMemoItem,
+  enqueueOfflineMemo,
+  getAllQueuedMemos,
+  removeQueuedMemo,
+  updateQueuedMemoError,
+} from '@/lib/offlineQueue';
 
 interface Note {
   id: string;
@@ -128,7 +135,6 @@ function extractNoteImages(note: Note): string[] {
   return [trimmed];
 }
 
-// Canvas API を使って「高画質保存用」と「AI用軽量版」の2サイズをブラウザ内で瞬時に生成
 async function createDualImagesFromFile(file: File): Promise<DualImageItem> {
   const bitmap = await createImageBitmap(file);
   const renderScaled = (maxDim: number, quality: number) => {
@@ -1236,6 +1242,12 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
 
+  // ネットワーク・オフライン送信キュー状態
+  const [isOnline, setIsOnline] = useState(true);
+  const [offlineQueue, setOfflineQueue] = useState<QueuedMemoItem[]>([]);
+  const [flushingQueue, setFlushingQueue] = useState(false);
+  const flushingRef = useRef(false);
+
   const [notes, setNotes] = useState<Note[]>([]);
   const [analyzedMap, setAnalyzedMap] = useState<Record<string, string>>({});
   const [analyzingNoteIds, setAnalyzingNoteIds] = useState<string[]>([]);
@@ -1265,6 +1277,17 @@ export default function App() {
     ['', '', ''],
     ['', '', ''],
   ]);
+
+  // PWA Service Worker 登録 ＆ 初期オフラインキュー読込
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setIsOnline(navigator.onLine);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+    }
+    getAllQueuedMemos().then(setOfflineQueue).catch(() => {});
+  }, []);
 
   useEffect(() => {
     try {
@@ -1391,13 +1414,17 @@ export default function App() {
       const activeUrl = targetSettings.syncUrl.trim();
       const activeKey = targetSettings.siteKey.trim() || DEFAULT_PRIVATE_KEY;
 
-      if (!activeUrl) {
+      const loadLocalCache = () => {
         try {
           const rawLocal = localStorage.getItem(`${STORAGE_KEY_LOCAL_NOTES}_${activeKey}`);
           setNotes(rawLocal ? JSON.parse(rawLocal) : []);
         } catch {
           setNotes([]);
         }
+      };
+
+      if (!activeUrl || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        loadLocalCache();
         setFetching(false);
         return;
       }
@@ -1408,11 +1435,21 @@ export default function App() {
           headers: buildApiHeaders(targetSettings),
           cache: 'no-store',
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          loadLocalCache();
+          return;
+        }
         const data = await res.json();
-        if (Array.isArray(data)) setNotes(data);
+        if (Array.isArray(data)) {
+          setNotes(data);
+          try {
+            localStorage.setItem(`${STORAGE_KEY_LOCAL_NOTES}_${activeKey}`, JSON.stringify(data.slice(0, 30)));
+          } catch {
+            // ignore
+          }
+        }
       } catch {
-        // ignore
+        loadLocalCache();
       } finally {
         setFetching(false);
       }
@@ -1423,6 +1460,197 @@ export default function App() {
   useEffect(() => {
     fetchNotes(settings);
   }, [fetchNotes, settings]);
+
+  const runAiSpinout = useCallback(
+    async (
+      savedContent: string,
+      liteImages: string[],
+      csvPayload: string | null,
+      snapshotSettings: AppBrowserSettings,
+      targetNoteId?: string
+    ): Promise<boolean> => {
+      if (targetNoteId) {
+        setAnalyzingNoteIds((prev) => [...prev, targetNoteId]);
+      }
+      setProgressSteps((prev) => [
+        ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+        { label: '🤖 AI解析', state: 'running', detail: snapshotSettings.aiWorkerUrl ? 'VPS解析中...' : '解析中...' },
+      ]);
+
+      try {
+        const aiRes = await fetch('/api/notes/analyze', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildApiHeaders(snapshotSettings),
+          },
+          body: JSON.stringify({
+            content: savedContent,
+            liteImages,
+            csvData: csvPayload,
+          }),
+        });
+
+        const aiData = await aiRes.json().catch(() => ({}));
+        const sec = ((aiData.totalMs || aiData.durationMs || 0) / 1000).toFixed(2);
+        const hostTag = aiData.executedOn === 'vps' ? 'VPS:' : '';
+
+        if (aiData?.ok) {
+          const modeTag = String(aiData.mode || 'DONE').toUpperCase();
+          const todoTag = aiData.todosCount > 0 ? ` / ToDo${aiData.todosCount}件` : '';
+          if (targetNoteId) {
+            markNoteAnalyzed(targetNoteId, modeTag);
+          }
+          setProgressSteps((prev) => [
+            ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+            { label: '🤖 AI解析', state: 'ok', detail: `${hostTag}${modeTag}${todoTag} (${sec}s)` },
+          ]);
+          return true;
+        } else if (aiData?.skipped) {
+          setProgressSteps((prev) => [
+            ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+            { label: '🤖 AI解析', state: 'skip', detail: 'キー未設定' },
+          ]);
+          return false;
+        } else {
+          setProgressSteps((prev) => [
+            ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+            { label: '🤖 AI停止', state: 'warn', detail: `${hostTag}${String(aiData?.error || '解析エラー').slice(0, 48)} (${sec}s)` },
+          ]);
+          return false;
+        }
+      } catch (err) {
+        setProgressSteps((prev) => [
+          ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+          { label: '🤖 AI停止', state: 'warn', detail: err instanceof Error ? err.message : '通信エラー' },
+        ]);
+        return false;
+      } finally {
+        if (targetNoteId) {
+          setAnalyzingNoteIds((prev) => prev.filter((id) => id !== targetNoteId));
+        }
+      }
+    },
+    [buildApiHeaders, markNoteAnalyzed]
+  );
+
+  // オフライン送信キューの自動フラッシュ（オンライン復帰時・手動実行時）
+  const flushOfflineQueue = useCallback(async () => {
+    if (flushingRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const queued = await getAllQueuedMemos();
+    setOfflineQueue(queued);
+    if (queued.length === 0) return;
+
+    flushingRef.current = true;
+    setFlushingQueue(true);
+    let sentCount = 0;
+
+    try {
+      for (const item of queued) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+
+        const itemSettings: AppBrowserSettings = {
+          ...settings,
+          siteKey: item.siteKey,
+          siteName: item.siteName,
+        };
+
+        try {
+          const res = await fetch('/api/notes', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...buildApiHeaders(itemSettings),
+            },
+            body: JSON.stringify({
+              content: item.content,
+              images: item.highResImages,
+              liteImages: item.liteImages,
+              csvData: item.csvData,
+            }),
+          });
+
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+
+          const resData = await res.json().catch(() => ({}));
+          const savedId = String(resData?.id || item.id);
+
+          // サーバー側でDiscord未送信ならブラウザ直接送信をフォールバック
+          if (!resData?.discordSent && itemSettings.discordWebhookUrl.trim()) {
+            try {
+              const fd = new FormData();
+              const bodyMsg = item.content
+                ? `📝 **【${item.siteName}】**\n${item.content}`
+                : `📷 **【${item.siteName} 画像 (${item.highResImages.length}枚)】**`;
+              fd.append('content', bodyMsg);
+              for (let i = 0; i < item.highResImages.length; i++) {
+                const imgBlob = await (await fetch(item.highResImages[i])).blob();
+                fd.append(`files[${i}]`, imgBlob, `memo-image-${i + 1}.jpg`);
+              }
+              await fetch(itemSettings.discordWebhookUrl.trim(), { method: 'POST', body: fd });
+            } catch {
+              // ignore
+            }
+          }
+
+          await removeQueuedMemo(item.id);
+          sentCount++;
+
+          if (item.enableAi) {
+            void runAiSpinout(item.content, item.liteImages, item.csvData, itemSettings, savedId);
+          }
+        } catch (err) {
+          await updateQueuedMemoError(
+            item.id,
+            err instanceof Error ? err.message : '送信リトライ待ち'
+          );
+        }
+      }
+
+      const remaining = await getAllQueuedMemos();
+      setOfflineQueue(remaining);
+
+      if (sentCount > 0) {
+        setStatusBanner({
+          type: 'ok',
+          text: `📶 オンライン復帰：オフライン待機中のメモ ${sentCount}件を自動送信しました`,
+        });
+        await fetchNotes(settings);
+      }
+    } finally {
+      flushingRef.current = false;
+      setFlushingQueue(false);
+    }
+  }, [buildApiHeaders, fetchNotes, runAiSpinout, settings]);
+
+  // オンライン・オフライン切り替え監視と自動送信トリガー
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleOnline = () => {
+      setIsOnline(true);
+      void flushOfflineQueue();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    if (navigator.onLine) {
+      void flushOfflineQueue();
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [flushOfflineQueue]);
 
   const handleQuickSwitchSpace = (nextKey: string) => {
     if (nextKey === '__OPEN_SETTINGS__') {
@@ -1477,7 +1705,6 @@ export default function App() {
     setShowSettingsModal(false);
   };
 
-  // クラウドから現場一覧を取得し、削除された現場を自動で「削除済み現場（deleted）」へ振り分け
   const handleSyncSpacesFromCloud = async () => {
     const base = draftSettings.syncUrl.trim().replace(/\/+$/, '');
     if (!base) return;
@@ -1615,76 +1842,6 @@ export default function App() {
     if (tableRows[0].length > 1) setTableRows(tableRows.map((row) => row.slice(0, -1)));
   };
 
-  const runAiSpinout = async (
-    savedContent: string,
-    liteImages: string[],
-    csvPayload: string | null,
-    snapshotSettings: AppBrowserSettings,
-    targetNoteId?: string
-  ): Promise<boolean> => {
-    if (targetNoteId) {
-      setAnalyzingNoteIds((prev) => [...prev, targetNoteId]);
-    }
-    setProgressSteps((prev) => [
-      ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
-      { label: '🤖 AI解析', state: 'running', detail: snapshotSettings.aiWorkerUrl ? 'VPS解析中...' : '解析中...' },
-    ]);
-
-    try {
-      const aiRes = await fetch('/api/notes/analyze', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...buildApiHeaders(snapshotSettings),
-        },
-        body: JSON.stringify({
-          content: savedContent,
-          liteImages,
-          csvData: csvPayload,
-        }),
-      });
-
-      const aiData = await aiRes.json().catch(() => ({}));
-      const sec = ((aiData.totalMs || aiData.durationMs || 0) / 1000).toFixed(2);
-      const hostTag = aiData.executedOn === 'vps' ? 'VPS:' : '';
-
-      if (aiData?.ok) {
-        const modeTag = String(aiData.mode || 'DONE').toUpperCase();
-        const todoTag = aiData.todosCount > 0 ? ` / ToDo${aiData.todosCount}件` : '';
-        if (targetNoteId) {
-          markNoteAnalyzed(targetNoteId, modeTag);
-        }
-        setProgressSteps((prev) => [
-          ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
-          { label: '🤖 AI解析', state: 'ok', detail: `${hostTag}${modeTag}${todoTag} (${sec}s)` },
-        ]);
-        return true;
-      } else if (aiData?.skipped) {
-        setProgressSteps((prev) => [
-          ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
-          { label: '🤖 AI解析', state: 'skip', detail: 'キー未設定' },
-        ]);
-        return false;
-      } else {
-        setProgressSteps((prev) => [
-          ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
-          { label: '🤖 AI停止', state: 'warn', detail: `${hostTag}${String(aiData?.error || '解析エラー').slice(0, 48)} (${sec}s)` },
-        ]);
-        return false;
-      }
-    } catch (err) {
-      setProgressSteps((prev) => [
-        ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
-        { label: '🤖 AI停止', state: 'warn', detail: err instanceof Error ? err.message : '通信エラー' },
-      ]);
-      return false;
-    } finally {
-      if (targetNoteId) {
-        setAnalyzingNoteIds((prev) => prev.filter((id) => id !== targetNoteId));
-      }
-    }
-  };
-
   const handleRetroAnalyzeNote = async (note: Note) => {
     if (analyzingNoteIds.includes(note.id)) return;
     const noteImgs = extractNoteImages(note);
@@ -1703,6 +1860,51 @@ export default function App() {
     } finally {
       setBatchAnalyzing(false);
     }
+  };
+
+  // オフラインキューへ保存して即座に入力欄を復帰させるヘルパー
+  const saveToOfflineQueueAndReset = async (
+    savedContent: string,
+    highResList: string[],
+    liteList: string[],
+    csvPayload: string | null,
+    shouldRunAi: boolean,
+    snapshotSettings: AppBrowserSettings
+  ) => {
+    const queueId = `offline_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+
+    await enqueueOfflineMemo({
+      id: queueId,
+      siteKey: snapshotSettings.siteKey.trim() || DEFAULT_PRIVATE_KEY,
+      siteName: snapshotSettings.siteName.trim() || 'プライベートメモ',
+      content: savedContent,
+      highResImages: highResList,
+      liteImages: liteList,
+      csvData: csvPayload,
+      enableAi: shouldRunAi,
+      createdAt: nowIso,
+      retryCount: 0,
+    });
+
+    const updatedQueue = await getAllQueuedMemos();
+    setOfflineQueue(updatedQueue);
+
+    setProgressSteps([
+      { label: '📴 圏外キュー保存', state: 'ok', detail: `待機 ${updatedQueue.length}件` },
+      { label: '📶 復帰後自動送信', state: 'running', detail: '電波回復待ち' },
+    ]);
+
+    setContent('');
+    setImages([]);
+    setShowTableEditor(false);
+    setTableRows([
+      ['項目', '内容・メモ', '備考'],
+      ['', '', ''],
+      ['', '', ''],
+    ]);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    setLoading(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1725,6 +1927,20 @@ export default function App() {
 
     setLoading(true);
     setStatusBanner(null);
+
+    // オフライン状態なら即座に IndexedDB キューへ保存
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await saveToOfflineQueueAndReset(
+        savedContent,
+        highResList,
+        liteList,
+        csvPayload,
+        shouldRunAi,
+        snapshotSettings
+      );
+      return;
+    }
+
     setProgressSteps([
       { label: '💾 保存・送信', state: 'running', detail: '実行中...' },
       shouldRunAi
@@ -1746,6 +1962,10 @@ export default function App() {
           csvData: csvPayload,
         }),
       });
+
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
 
       const resData = await res.json().catch(() => ({}));
       const savedNoteId = String(resData?.id || fallbackLocalId);
@@ -1769,7 +1989,7 @@ export default function App() {
         }
       }
 
-      if (activeUrl && res.ok) {
+      if (activeUrl) {
         fetchNotes(snapshotSettings);
       } else {
         const nextList: Note[] = [
@@ -1822,15 +2042,16 @@ export default function App() {
       if (shouldRunAi) {
         void runAiSpinout(savedContent, liteList, csvPayload, snapshotSettings, savedNoteId);
       }
-    } catch (err: unknown) {
-      setStatusBanner({
-        type: 'warn',
-        text: `⚠️ 保存エラー: ${err instanceof Error ? err.message : '通信に失敗しました'}`,
-      });
-      setProgressSteps([
-        { label: '❌ 保存停止', state: 'warn', detail: err instanceof Error ? err.message : '通信エラー' },
-      ]);
-      setLoading(false);
+    } catch {
+      // 送信時の通信エラー（トンネル・地下での瞬断）も自動的にオフラインキューへ退避
+      await saveToOfflineQueueAndReset(
+        savedContent,
+        highResList,
+        liteList,
+        csvPayload,
+        shouldRunAi,
+        snapshotSettings
+      );
     }
   };
 
@@ -1848,6 +2069,11 @@ export default function App() {
     } catch {
       // ignore
     }
+  };
+
+  const handleRemoveQueuedItem = async (id: string) => {
+    await removeQueuedMemo(id);
+    setOfflineQueue(await getAllQueuedMemos());
   };
 
   const safeNotes = Array.isArray(notes) ? notes : [];
@@ -1945,6 +2171,11 @@ export default function App() {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold text-gray-900">LogMemo</h1>
+            {!isOnline && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                📴 圏外（オフライン保存）
+              </span>
+            )}
             {settings.aiWorkerUrl.trim() && (
               <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
                 VPS接続中
@@ -2031,6 +2262,47 @@ export default function App() {
         </div>
       )}
 
+      {/* オフライン未送信キューバナー */}
+      {offlineQueue.length > 0 && (
+        <div className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-amber-900">
+              📤 オフライン送信待ちキュー（{offlineQueue.length}件）
+              {!isOnline && ' ※電波回復で自動送信'}
+            </span>
+            <button
+              type="button"
+              onClick={() => flushOfflineQueue()}
+              disabled={!isOnline || flushingQueue}
+              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold disabled:opacity-40 transition"
+            >
+              {flushingQueue ? '⏳ 送信中...' : '🚀 今すぐ一括送信'}
+            </button>
+          </div>
+          <div className="space-y-1 max-h-28 overflow-y-auto">
+            {offlineQueue.map((q) => (
+              <div
+                key={q.id}
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 flex items-center justify-between gap-2 text-[11px]"
+              >
+                <div className="truncate text-gray-700">
+                  <span className="font-bold text-amber-800 mr-1.5">[{q.siteName}]</span>
+                  <span>{q.content || `写真 ${q.highResImages.length}枚`}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveQueuedItem(q.id)}
+                  className="text-gray-400 hover:text-rose-600 shrink-0"
+                  title="キューから削除"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="bg-white rounded-2xl p-4 shadow-sm border border-gray-200 space-y-3">
         {statusBanner && (
           <div
@@ -2051,7 +2323,7 @@ export default function App() {
           <textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder={`「${settings.siteName}」にメモを入力...（駐車場・KY・資材発注・日報・緊急連絡・レシート自動解析）`}
+            placeholder={`「${settings.siteName}」にメモを入力...（圏外でも保存可・オンライン復帰で自動送信）`}
             rows={3}
             className="w-full p-3 pr-11 rounded-xl border border-gray-100 bg-gray-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 resize-none text-sm placeholder:text-gray-400"
           />
@@ -2195,9 +2467,11 @@ export default function App() {
             <button
               type="submit"
               disabled={loading || (!content.trim() && images.length === 0 && !showTableEditor)}
-              className="px-4 py-1.5 text-sm font-semibold rounded-lg bg-[#537cf4] text-white hover:bg-[#436ce0] disabled:opacity-40 transition"
+              className={`px-4 py-1.5 text-sm font-semibold rounded-lg text-white disabled:opacity-40 transition ${
+                isOnline ? 'bg-[#537cf4] hover:bg-[#436ce0]' : 'bg-amber-600 hover:bg-amber-700'
+              }`}
             >
-              {loading ? '送信中...' : 'メモ保存'}
+              {loading ? '保存中...' : isOnline ? 'メモ保存' : '📴 圏外保存'}
             </button>
           </div>
         </div>
@@ -2252,7 +2526,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleBatchAnalyzeUnprocessed}
-                disabled={batchAnalyzing}
+                disabled={batchAnalyzing || !isOnline}
                 className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-[11px] disabled:opacity-50 transition"
               >
                 {batchAnalyzing
@@ -2399,7 +2673,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleRetroAnalyzeNote(note)}
-                        disabled={isAnalyzingThis || batchAnalyzing}
+                        disabled={isAnalyzingThis || batchAnalyzing || !isOnline}
                         className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-bold disabled:opacity-50 transition"
                       >
                         {isAnalyzingThis ? '⏳ 解析中...' : analyzedMode ? '🔄 再解析' : '🤖 後追いAI解析'}

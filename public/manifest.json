@@ -1,23 +1,9 @@
 {
-"name": "LogMemo",
-"short_name": "LogMemo",
-"description": "プライベート＆現場メモ ＆ AIタスク抽出ハブ",
-"start_url": "/",
-"display": "standalone",
-"background_color": "#ffffff",
-"theme_color": "#0f172a",
-"icons": [
-{
-"src": "/icon-192.png",
-"sizes": "192x192",
-"type": "image/png",
-"purpose": "any maskable"
-},
-{
-"src": "/icon-512.png",
-"sizes": "512x512",
-"type": "image/png",
-"purpose": "any maskable"
-}
-]
+  "name": "LogMemo - 現場・業務メモハブ",
+  "short_name": "LogMemo",
+  "description": "オフライン対応・複数画像・AIスピンアウト解析メモアプリ",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a"
 }
