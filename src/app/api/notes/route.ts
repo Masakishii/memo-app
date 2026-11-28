@@ -68,6 +68,35 @@ async function ensureSiteRegistered(apiUrl: string, siteKey: string, siteName: s
   }
 }
 
+function normalizeNoteImages(note: Record<string, unknown>): Record<string, unknown> {
+  const raw = note.image_url;
+  let imageUrls: string[] = [];
+
+  if (Array.isArray(raw)) {
+    imageUrls = raw.filter((x): x is string => typeof x === 'string' && x.length > 0);
+  } else if (typeof raw === 'string' && raw.trim().length > 0) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          imageUrls = parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
+        }
+      } catch {
+        imageUrls = [trimmed];
+      }
+    } else {
+      imageUrls = [trimmed];
+    }
+  }
+
+  return {
+    ...note,
+    image_url: imageUrls[0] || null,
+    image_urls: imageUrls,
+  };
+}
+
 export async function GET(request: NextRequest) {
   const { apiUrl, siteKey, siteName } = getRequestConfig(request);
 
@@ -92,8 +121,9 @@ export async function GET(request: NextRequest) {
     if (!res || !res.ok) return NextResponse.json([]);
 
     const data = await safeJson(res);
-    const notes = Array.isArray(data) ? data : Array.isArray(data?.notes) ? data.notes : [];
-    return NextResponse.json(notes);
+    const rawNotes = Array.isArray(data) ? data : Array.isArray(data?.notes) ? data.notes : [];
+    const normalized = rawNotes.map((n: Record<string, unknown>) => normalizeNoteImages(n));
+    return NextResponse.json(normalized);
   } catch {
     return NextResponse.json([]);
   }
@@ -112,24 +142,32 @@ export async function POST(request: NextRequest) {
       : body.image
         ? [String(body.image)]
         : [];
-    const litePreviewImage = String(body.litePreview || highResImages[0] || '');
+    const liteImages: string[] = Array.isArray(body.liteImages)
+      ? body.liteImages.filter((x: unknown) => typeof x === 'string' && x.length > 0)
+      : body.litePreview
+        ? [String(body.litePreview)]
+        : highResImages;
 
-    let savedNote: Record<string, unknown> = {
+    // 複数枚ある場合はJSON配列文字列で保存し、1枚の場合はそのまま保存
+    const storedImageField =
+      liteImages.length > 1 ? JSON.stringify(liteImages) : liteImages[0] || '';
+
+    let savedNote: Record<string, unknown> = normalizeNoteImages({
       id: `local_${Date.now()}`,
       content: contentText || (highResImages.length > 0 ? `（写真 ${highResImages.length}枚）` : '（表データ）'),
-      image_url: litePreviewImage || null,
+      image_url: storedImageField || null,
       csv_data: csvDataText || null,
       created_at: new Date().toISOString(),
-    };
+    });
 
-    // ① D1クラウド同期（軽量プレビューURLを保存し高速化）
+    // ① D1クラウド同期
     let cloudSynced = false;
     let syncError = '';
     const syncStart = Date.now();
     try {
       const payload = JSON.stringify({
         content: contentText,
-        image: litePreviewImage,
+        image: storedImageField,
         csvData: csvDataText,
       });
 
@@ -157,7 +195,7 @@ export async function POST(request: NextRequest) {
       if (res) {
         const data = await safeJson(res);
         if (res.ok && data?.ok !== false && !data?.error) {
-          savedNote = data;
+          savedNote = normalizeNoteImages(data);
           cloudSynced = true;
         } else {
           syncError = String(data?.error || `HTTP ${res.status}`).slice(0, 60);
