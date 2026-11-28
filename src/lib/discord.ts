@@ -2,7 +2,7 @@ import { AnalysisResult } from './gemini';
 
 interface DiscordSendParams {
   content?: string;
-  base64Image?: string | null;
+  base64Images?: string[];
   csvData?: string | null;
   customWebhookUrl?: string;
 }
@@ -16,10 +16,9 @@ function base64ToUint8Array(base64Data: string): Uint8Array {
   return bytes;
 }
 
-// 1. 通常の Discord 送信（動的タイトル・アイコン・時刻付き）
 export async function sendToDiscord({
   content,
-  base64Image,
+  base64Images = [],
   csvData,
   customWebhookUrl,
 }: DiscordSendParams) {
@@ -28,6 +27,7 @@ export async function sendToDiscord({
 
   try {
     const formData = new FormData();
+    const validImages = base64Images.filter((img) => img && img.startsWith('data:'));
 
     const timeStr = new Date().toLocaleTimeString('ja-JP', {
       timeZone: 'Asia/Tokyo',
@@ -36,8 +36,8 @@ export async function sendToDiscord({
     });
 
     let icon = '📝';
-    if (base64Image && csvData) icon = '📷📊';
-    else if (base64Image) icon = '📷';
+    if (validImages.length > 0 && csvData) icon = '📷📊';
+    else if (validImages.length > 0) icon = '📷';
     else if (csvData) icon = '📊';
 
     let title = '';
@@ -45,26 +45,27 @@ export async function sendToDiscord({
       const firstLine = content.trim().split('\n')[0].replace(/[#*`]/g, '').trim();
       title = firstLine.length > 30 ? `${firstLine.slice(0, 30)}...` : firstLine;
     } else {
-      if (base64Image) title = '写真・画像メモ';
+      if (validImages.length > 0) title = `写真・画像メモ (${validImages.length}枚)`;
       else if (csvData) title = '表・データメモ';
       else title = '新規メモ';
     }
 
     const header = `${icon} **【${title}】** \`(${timeStr})\``;
     const bodyText = content ? `${header}\n${content}` : header;
-
     formData.append('content', bodyText);
 
     let fileIndex = 0;
-    if (base64Image && base64Image.startsWith('data:')) {
-      const match = base64Image.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
-      const mimeType = match ? match[1] : 'image/png';
-      const base64Data = match ? match[2] : base64Image;
+    for (let i = 0; i < validImages.length; i++) {
+      const img = validImages[i];
+      const match = img.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      const mimeType = match ? match[1] : 'image/jpeg';
+      const ext = mimeType.includes('png') ? 'png' : 'jpg';
+      const base64Data = match ? match[2] : img;
       const bytes = base64ToUint8Array(base64Data);
       formData.append(
         `files[${fileIndex}]`,
         new Blob([bytes.buffer as ArrayBuffer], { type: mimeType }),
-        'memo-image.png'
+        `memo-image-${i + 1}.${ext}`
       );
       fileIndex++;
     }
@@ -82,12 +83,9 @@ export async function sendToDiscord({
     if (!res.ok) throw new Error(`Discord API error: ${res.statusText}`);
     const result = await res.json();
 
-    const imageAttachment = result.attachments?.find(
-      (a: { filename?: string }) => a.filename === 'memo-image.png'
-    );
     return {
       messageId: result.id,
-      attachmentUrl: imageAttachment ? imageAttachment.url : result.attachments?.[0]?.url || null,
+      attachmentUrl: result.attachments?.[0]?.url || null,
     };
   } catch (error) {
     console.error('Discord 送信失敗:', error);
@@ -95,33 +93,34 @@ export async function sendToDiscord({
   }
 }
 
-async function addTodoistTasks(todos: string[], customTodoistToken?: string) {
+async function addTodoistTasks(
+  todos: string[],
+  customTodoistToken?: string,
+  isUrgent?: boolean
+) {
   const token = (customTodoistToken || process.env.TODOIST_API_TOKEN || '').trim();
-  if (!token) {
-    console.warn('TODOIST_API_TOKEN が未設定のため Todoist 自動登録をスキップします');
-    return false;
-  }
+  if (!token) return false;
 
   let successCount = 0;
   for (const task of todos) {
     try {
+      const bodyPayload: Record<string, unknown> = { content: task };
+      if (isUrgent) {
+        bodyPayload.priority = 4;
+      }
+
       const res = await fetch('https://api.todoist.com/api/v1/tasks', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ content: task }),
+        body: JSON.stringify(bodyPayload),
       });
 
-      if (!res.ok) {
-        const errorDetail = await res.text();
-        console.error(`❌ Todoist API エラー [HTTP ${res.status}]:`, errorDetail);
-      } else {
-        successCount++;
-      }
+      if (res.ok) successCount++;
     } catch (err) {
-      console.error('❌ Todoist 通信例外エラー:', err);
+      console.error('Todoist 通信例外エラー:', err);
     }
   }
 
@@ -133,7 +132,9 @@ export async function sendAiAnalysisToDiscord(
   options?: { customWebhookUrl?: string; customTodoistToken?: string }
 ) {
   const webhookUrl = (options?.customWebhookUrl || process.env.DISCORD_WEBHOOK_URL || '').trim();
-  const fields = [{ name: '🏷️ 分類', value: analysis.category || '未分類', inline: true }];
+  const fields: { name: string; value: string; inline?: boolean }[] = [
+    { name: '🏷️ 分類', value: analysis.category || '未分類', inline: true },
+  ];
 
   if (analysis.tags && analysis.tags.length > 0) {
     fields.push({
@@ -141,6 +142,129 @@ export async function sendAiAnalysisToDiscord(
       value: analysis.tags.map((t) => `\`#${t}\``).join(' '),
       inline: true,
     });
+  }
+
+  if (analysis.purpose) {
+    fields.push({ name: '🎯 メモの趣旨', value: analysis.purpose, inline: false });
+  }
+
+  if (analysis.mode === 'location' && analysis.location) {
+    const loc = analysis.location;
+    const query = encodeURIComponent(loc.map_query || `${loc.address} ${loc.place_name}`.trim());
+    const mapUrl = `https://www.google.com/maps/search/?api=1&query=${query}`;
+    fields.push({
+      name: '🅿️ 駐車・アクセス情報',
+      value: [
+        `**場所**: ${loc.place_name || '不明'}`,
+        loc.address ? `**住所**: ${loc.address}` : '',
+        loc.max_fee ? `**料金**: ${loc.max_fee}` : '',
+        loc.entry_time ? `**記録時刻**: ${loc.entry_time}` : '',
+        `[📍 Googleマップでナビ開始](${mapUrl})`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      inline: false,
+    });
+  }
+
+  if (analysis.mode === 'safety' && analysis.safety) {
+    const sf = analysis.safety;
+    if (sf.hazards?.length > 0) {
+      fields.push({
+        name: '⚠️ 想定される危険ポイント（KY）',
+        value: sf.hazards.map((h, i) => `${i + 1}. ${h}`).join('\n'),
+        inline: false,
+      });
+    }
+    if (sf.countermeasures?.length > 0) {
+      fields.push({
+        name: '🛡️ 安全対策',
+        value: sf.countermeasures.map((c) => `・${c}`).join('\n'),
+        inline: false,
+      });
+    }
+    if (sf.ppe?.length > 0) {
+      fields.push({
+        name: '🦺 必要保護具',
+        value: sf.ppe.join(' / '),
+        inline: false,
+      });
+    }
+  }
+
+  if (analysis.mode === 'order' && analysis.order) {
+    const od = analysis.order;
+    if (od.items?.length > 0) {
+      fields.push({
+        name: '📦 資材・発注リスト',
+        value: od.items
+          .map((item) => `・**${item.name}** ${item.spec ? `(${item.spec})` : ''} × **${item.qty}**`)
+          .join('\n'),
+        inline: false,
+      });
+    }
+    if (od.order_message) {
+      fields.push({
+        name: '✉️ コピペ用・発注メッセージ',
+        value: `\`\`\`\n${od.order_message.slice(0, 900)}\n\`\`\``,
+        inline: false,
+      });
+    }
+  }
+
+  if (analysis.mode === 'report' && analysis.report) {
+    const rp = analysis.report;
+    const reportText = [
+      `【本日の作業内容】\n${rp.work_done}`,
+      rp.progress ? `\n【進捗・特記事項】\n${rp.progress}` : '',
+      rp.next_plan ? `\n【次回・明日の予定】\n${rp.next_plan}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    fields.push({
+      name: '📋 提出用・日報ドラフト（コピペ可）',
+      value: `\`\`\`\n${reportText.slice(0, 950)}\n\`\`\``,
+      inline: false,
+    });
+  }
+
+  if (analysis.mode === 'incident' && analysis.incident) {
+    const inc = analysis.incident;
+    fields.push({
+      name: `🚨 緊急度: ${inc.urgency || '緊急'}`,
+      value: `**状況・影響**: ${inc.cause_and_impact}`,
+      inline: false,
+    });
+    if (inc.escalation_message) {
+      fields.push({
+        name: '📢 監督・関係部署への連絡文案',
+        value: `\`\`\`\n${inc.escalation_message.slice(0, 900)}\n\`\`\``,
+        inline: false,
+      });
+    }
+  }
+
+  if (analysis.mode === 'expense' && analysis.expense) {
+    const ex = analysis.expense;
+    fields.push({
+      name: '💰 経費・仕分け情報',
+      value: [
+        `**支払先**: ${ex.store}`,
+        `**金額**: ¥${Number(ex.amount || 0).toLocaleString()}（内税 ¥${Number(ex.tax || 0).toLocaleString()} / ${ex.tax_rate || '10%'}）`,
+        `**勘定科目**: \`${ex.account_title || '消耗品費'}\``,
+        `**インボイス**: ${ex.invoice_number || '記載なし'}`,
+      ].join('\n'),
+      inline: false,
+    });
+  }
+
+  if (analysis.mode === 'construction' && analysis.construction) {
+    if (analysis.construction.equipment?.length > 0) {
+      fields.push({ name: '🔧 機材', value: analysis.construction.equipment.join(', '), inline: true });
+    }
+    if (analysis.construction.safety_check) {
+      fields.push({ name: '⚠️ 安全確認', value: analysis.construction.safety_check, inline: true });
+    }
   }
 
   if (analysis.schedule && analysis.schedule.start && analysis.schedule.end) {
@@ -154,14 +278,17 @@ export async function sendAiAnalysisToDiscord(
     });
   }
 
-  if (analysis.purpose) {
-    fields.push({ name: '🎯 メモの趣旨', value: analysis.purpose, inline: false });
-  }
-
+  const isUrgent = analysis.mode === 'incident';
   if (analysis.todos && analysis.todos.length > 0) {
-    const isTodoistAdded = await addTodoistTasks(analysis.todos, options?.customTodoistToken);
+    const isTodoistAdded = await addTodoistTasks(
+      analysis.todos,
+      options?.customTodoistToken,
+      isUrgent
+    );
     fields.push({
-      name: `📋 ToDo / 確認事項 ${isTodoistAdded ? '✅ Todoist自動登録済' : '⚠️ Todoist未登録'}`,
+      name: `📋 ToDo / 確認事項 ${
+        isTodoistAdded ? (isUrgent ? '🚨 Todoist最優先(P1)登録済' : '✅ Todoist自動登録済') : '⚠️ Todoist未登録'
+      }`,
       value: analysis.todos.map((t) => `・[ ] ${t}`).join('\n'),
       inline: false,
     });
@@ -177,35 +304,35 @@ export async function sendAiAnalysisToDiscord(
     });
   }
 
-  if (analysis.mode === 'expense' && analysis.expense) {
-    fields.push({
-      name: '💰 経費情報',
-      value: `${analysis.expense.store} / ¥${Number(analysis.expense.amount || 0).toLocaleString()} (税 ¥${Number(
-        analysis.expense.tax || 0
-      ).toLocaleString()})`,
-      inline: false,
-    });
-  }
-  if (analysis.mode === 'construction' && analysis.construction) {
-    if (analysis.construction.equipment?.length > 0) {
-      fields.push({ name: '🔧 機材', value: analysis.construction.equipment.join(', '), inline: true });
-    }
-    if (analysis.construction.safety_check) {
-      fields.push({ name: '⚠️ 安全確認', value: analysis.construction.safety_check, inline: true });
-    }
-  }
+  const modeLabels: Record<string, string> = {
+    location: '🅿️ 駐車・アクセス記録',
+    safety: '🦺 KY・安全チェック',
+    order: '📦 資材・発注リスト',
+    report: '📋 報告書・日報',
+    incident: '🚨 緊急トラブル連絡',
+    expense: '💰 経費・領収書仕分け',
+    construction: '🏗️ 現場作業メモ',
+    schedule: '📅 スケジュール',
+    general: '📝 一般メモ',
+  };
+
+  const colorMap: Record<string, number> = {
+    incident: 0xdc2626,
+    safety: 0xeab308,
+    location: 0x0ea5e9,
+    order: 0x8b5cf6,
+    report: 0x14b8a6,
+    expense: 0xf59e0b,
+    construction: 0xf97316,
+    schedule: 0x3b82f6,
+    general: 0x10b981,
+  };
 
   const searchTags = `#LogMemo #${analysis.mode} #${(analysis.category || '未分類').replace(/[\s#]+/g, '_')} ${(
     analysis.tags || []
   )
     .map((t) => `#${t.replace(/[\s#]+/g, '_')}`)
     .join(' ')}`.trim();
-  const colorMap: Record<string, number> = {
-    expense: 0xf59e0b,
-    construction: 0xef4444,
-    schedule: 0x3b82f6,
-    general: 0x10b981,
-  };
 
   try {
     await fetch(webhookUrl, {
@@ -215,9 +342,14 @@ export async function sendAiAnalysisToDiscord(
         content: `🔍 **検索用タグ**: ${searchTags}`,
         embeds: [
           {
-            title: `🤖 AI 解析結果 [${analysis.mode.toUpperCase()}]`,
+            title: `🤖 ${modeLabels[analysis.mode] || 'AI 解析結果'} [${analysis.mode.toUpperCase()}]`,
             color: colorMap[analysis.mode] || 0x10b981,
             fields,
+            footer: analysis.usedModel
+              ? {
+                  text: `Model: ${analysis.usedModel} (${((analysis.durationMs || 0) / 1000).toFixed(2)}s)`,
+                }
+              : undefined,
             timestamp: new Date().toISOString(),
           },
         ],

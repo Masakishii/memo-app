@@ -10,6 +10,18 @@ interface Note {
   created_at: string;
 }
 
+interface DualImageItem {
+  id: string;
+  highRes: string; // Discord保存用（高画質・長辺最大2048px）
+  aiLite: string;  // Gemini AI解析＆履歴表示用（軽量・長辺最大960px）
+}
+
+interface ProgressStepItem {
+  label: string;
+  state: 'running' | 'ok' | 'warn' | 'skip';
+  detail?: string;
+}
+
 interface SharedMediaItem {
   media_id: string;
   media_type: string;
@@ -42,22 +54,43 @@ interface TodoistTask {
   };
 }
 
-interface ClientAnalysisResult {
-  mode: 'expense' | 'construction' | 'schedule' | 'general';
-  category: string;
-  tags: string[];
-  purpose: string;
-  summary: string;
-  todos: string[];
-  expense?: { date: string; store: string; amount: number; tax: number };
-  construction?: { equipment: string[]; safety_check: string; next_step: string };
-  schedule?: { title: string; start: string; end: string };
-}
-
 const STORAGE_KEY_SETTINGS = 'logmemo_browser_settings_v2';
 const STORAGE_KEY_LOCAL_NOTES = 'logmemo_local_notes_cache_v1';
 const DEFAULT_SYNC_URL = '';
 const DEFAULT_PRIVATE_KEY = 'private_main_2026';
+
+// Canvas API を使って「高画質保存用」と「AI用軽量版」の2サイズをブラウザ内で瞬時に生成
+async function createDualImagesFromFile(file: File): Promise<DualImageItem> {
+  const bitmap = await createImageBitmap(file);
+  const renderScaled = (maxDim: number, quality: number) => {
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    }
+    return canvas.toDataURL('image/jpeg', quality);
+  };
+
+  const highRes = renderScaled(2048, 0.9);
+  const aiLite = renderScaled(960, 0.75);
+  bitmap.close();
+
+  return {
+    id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    highRes,
+    aiLite,
+  };
+}
+
+async function createDualImagesFromDataUrl(dataUrl: string): Promise<DualImageItem> {
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  const file = new File([blob], 'image.png', { type: blob.type || 'image/png' });
+  return createDualImagesFromFile(file);
+}
 
 function parseTableData(text: string): string[][] | null {
   if (!text) return null;
@@ -69,210 +102,8 @@ function parseTableData(text: string): string[][] | null {
   return null;
 }
 
-// ブラウザ直接実行用 Gemini 解析 ＆ Discord AI Embed 送信フォールバック
-async function runClientSideAiAndDiscord(params: {
-  content: string;
-  base64Image: string | null;
-  csvData: string | null;
-  geminiApiKey: string;
-  discordWebhookUrl: string;
-  todoistToken: string;
-}): Promise<{ ok: boolean; error?: string }> {
-  const apiKey = params.geminiApiKey.trim();
-  const webhookUrl = params.discordWebhookUrl.trim();
-  const tdToken = params.todoistToken.trim();
-  if (!apiKey) return { ok: false, error: 'Gemini APIキー未設定' };
-
-  try {
-    const parts: Array<Record<string, unknown>> = [];
-    if (params.base64Image && params.base64Image.startsWith('data:')) {
-      const match = params.base64Image.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
-      if (match) {
-        parts.push({ inline_data: { mime_type: match[1], data: match[2] } });
-      }
-    }
-
-    const currentDate = new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
-    const aiText = params.csvData
-      ? `${params.content}\n\n【以下のCSV表データを読み取って集計・要約してください】\n${params.csvData}`
-      : params.content;
-
-    const promptText = `
-あなたは建設現場・オフィス・日常の業務をサポートする優秀なAIアシスタントです。
-入力されたテキストや画像を解析し、内容から最も適切な「モード（mode）」を自動判定して、以下のJSONフォーマットで出力してください。
-現在の日時は「${currentDate}」です。「明日」「来週」「明後日」といった相対的な表現は必ず現在日時を基準にして正確な日付に計算してください。
-
-【解析・抽出ルール】
-1. mode: expense(領収書/金額), construction(現場/図面/資材), schedule(予定/日時), general(一般)
-2. purpose: このメモの「趣旨・一番伝えたいこと」を1〜2文で簡潔に記載
-3. tags: 後日検索用のキーワードタグを3〜6個抽出（記号なし単語のみ）
-4. todos: やるべきこと・確認事項を具体的に箇条書きで抽出（なければ空配列）
-5. schedule: 日時や予定があればタイトルと開始(start)・終了(end)を "YYYYMMDDTHHMMSS" 形式で抽出
-
-【JSON出力フォーマット（これ以外のテキストは出力しないこと）】
-{
-  "mode": "construction",
-  "category": "作業工程",
-  "tags": ["解体工事", "要確認"],
-  "purpose": "メモの趣旨",
-  "summary": "内容の全体要約",
-  "todos": ["タスク1"],
-  "expense": { "date": "", "store": "", "amount": 0, "tax": 0 },
-  "construction": { "equipment": [], "safety_check": "", "next_step": "" },
-  "schedule": { "title": "予定タイトル", "start": "20261126T090000", "end": "20261126T100000" }
-}`;
-
-    parts.push({ text: aiText.trim() ? `メモ内容:\n${aiText}\n\n${promptText}` : promptText });
-
-    const isOAuth = apiKey.startsWith('AQ.');
-    const endpoint = isOAuth
-      ? 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
-      : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (isOAuth) headers['Authorization'] = `Bearer ${apiKey}`;
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: { responseMimeType: 'application/json' },
-      }),
-    });
-
-    if (!res.ok) {
-      const errTxt = await res.text();
-      if (isOAuth) {
-        return {
-          ok: false,
-          error: 'Geminiキー形式エラー: Google AI Studio の「AIzaSy...」で始まるAPIキーを設定してください',
-        };
-      }
-      return { ok: false, error: `Gemini APIエラー (${res.status}): ${errTxt.slice(0, 90)}` };
-    }
-
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const cleanJson = rawText.replace(/```json\n?|```/g, '').trim();
-    const analysis = JSON.parse(cleanJson) as ClientAnalysisResult;
-
-    // Todoist 自動登録
-    let isTodoistAdded = false;
-    if (analysis.todos && analysis.todos.length > 0 && tdToken) {
-      let okCnt = 0;
-      for (const task of analysis.todos) {
-        try {
-          const tdRes = await fetch('https://api.todoist.com/api/v1/tasks', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${tdToken}`,
-            },
-            body: JSON.stringify({ content: task }),
-          });
-          if (tdRes.ok) okCnt++;
-        } catch {
-          // ignore
-        }
-      }
-      isTodoistAdded = okCnt > 0;
-    }
-
-    // Discord AI解析結果 Embed 送信
-    if (webhookUrl) {
-      const fields = [{ name: '🏷️ 分類', value: analysis.category || '未分類', inline: true }];
-      if (analysis.tags?.length > 0) {
-        fields.push({
-          name: '🔖 関連タグ',
-          value: analysis.tags.map((t) => `\`#${t}\``).join(' '),
-          inline: true,
-        });
-      }
-      if (analysis.schedule?.start && analysis.schedule?.end) {
-        const calUrl = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(
-          analysis.schedule.title
-        )}&dates=${analysis.schedule.start}/${analysis.schedule.end}`;
-        fields.push({
-          name: '📅 予定抽出',
-          value: `**${analysis.schedule.title}**\n[👉 カレンダーに登録](${calUrl})`,
-          inline: false,
-        });
-      }
-      if (analysis.purpose) {
-        fields.push({ name: '🎯 メモの趣旨', value: analysis.purpose, inline: false });
-      }
-      if (analysis.todos?.length > 0) {
-        fields.push({
-          name: `📋 ToDo / 確認事項 ${isTodoistAdded ? '✅ Todoist自動登録済' : '⚠️ Todoist未登録'}`,
-          value: analysis.todos.map((t) => `・[ ] ${t}`).join('\n'),
-          inline: false,
-        });
-      }
-      if (analysis.summary) {
-        fields.push({
-          name: '📝 要約 / 文字起こし',
-          value: analysis.summary.length > 400 ? `${analysis.summary.slice(0, 400)}...` : analysis.summary,
-          inline: false,
-        });
-      }
-      if (analysis.mode === 'expense' && analysis.expense) {
-        fields.push({
-          name: '💰 経費情報',
-          value: `${analysis.expense.store} / ¥${Number(analysis.expense.amount || 0).toLocaleString()} (税 ¥${Number(
-            analysis.expense.tax || 0
-          ).toLocaleString()})`,
-          inline: false,
-        });
-      }
-      if (analysis.mode === 'construction' && analysis.construction) {
-        if (analysis.construction.equipment?.length > 0) {
-          fields.push({ name: '🔧 機材', value: analysis.construction.equipment.join(', '), inline: true });
-        }
-        if (analysis.construction.safety_check) {
-          fields.push({ name: '⚠️ 安全確認', value: analysis.construction.safety_check, inline: true });
-        }
-      }
-
-      const searchTags = `#LogMemo #${analysis.mode} #${(analysis.category || '未分類').replace(/[\s#]+/g, '_')} ${(
-        analysis.tags || []
-      )
-        .map((t) => `#${t.replace(/[\s#]+/g, '_')}`)
-        .join(' ')}`.trim();
-      const colorMap: Record<string, number> = {
-        expense: 0xf59e0b,
-        construction: 0xef4444,
-        schedule: 0x3b82f6,
-        general: 0x10b981,
-      };
-
-      await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          content: `🔍 **検索用タグ**: ${searchTags}`,
-          embeds: [
-            {
-              title: `🤖 AI 解析結果 [${analysis.mode.toUpperCase()}]`,
-              color: colorMap[analysis.mode] || 0x10b981,
-              fields,
-              timestamp: new Date().toISOString(),
-            },
-          ],
-        }),
-      });
-    }
-
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: `AI解析エラー: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-}
-
 // ---------------------------------------------------------------------------
-// 内蔵 簡易キャンバスエディタコンポーネント（文字・ハッチング・雲マーク対応）
+// 内蔵 簡易キャンバスエディタコンポーネント
 // ---------------------------------------------------------------------------
 type DrawToolMode =
   | 'pen'
@@ -1081,7 +912,7 @@ function InlineCanvasEditor({
 }
 
 // ---------------------------------------------------------------------------
-// 内蔵 Todoist タスク一括整理パネル（ブラウザ直接APIフォールバック対応）
+// 内蔵 Todoist タスク一括整理パネル
 // ---------------------------------------------------------------------------
 function InlineTodoistPanel({
   todoistToken = '',
@@ -1113,36 +944,20 @@ function InlineTodoistPanel({
     setError(null);
     setConfirmAction(null);
     try {
-      let data: any = null;
       const res = await fetch('/api/todoist', {
         headers: buildHeaders(),
-      }).catch(() => null);
+      });
+      const data = await res.json();
 
-      if (res && res.ok) {
-        data = await res.json();
-      } else if (todoistToken.trim()) {
-        const directRes = await fetch('https://api.todoist.com/api/v1/tasks', {
-          headers: { Authorization: `Bearer ${todoistToken.trim()}` },
-        });
-        if (!directRes.ok) {
-          throw new Error(`Todoist API エラー [${directRes.status}]`);
-        }
-        data = await directRes.json();
-      } else {
-        const errJson = res ? await res.json().catch(() => ({})) : {};
-        throw new Error(errJson?.error || 'Todoistトークンを設定してください');
+      if (!res.ok) {
+        throw new Error(data?.error || `HTTPエラー [${res.status}]`);
       }
 
       let taskList: TodoistTask[] = [];
-      if (Array.isArray(data)) {
-        taskList = data;
-      } else if (Array.isArray(data?.items)) {
-        taskList = data.items;
-      } else if (Array.isArray(data?.tasks)) {
-        taskList = data.tasks;
-      } else if (Array.isArray(data?.results)) {
-        taskList = data.results;
-      }
+      if (Array.isArray(data)) taskList = data;
+      else if (Array.isArray(data?.items)) taskList = data.items;
+      else if (Array.isArray(data?.tasks)) taskList = data.tasks;
+      else if (Array.isArray(data?.results)) taskList = data.results;
 
       setTasks(taskList);
       setSelectedIds([]);
@@ -1190,27 +1005,9 @@ function InlineTodoistPanel({
           ...buildHeaders(),
         },
         body: JSON.stringify({ taskIds: selectedIds, action }),
-      }).catch(() => null);
+      });
 
-      if (!res || !res.ok) {
-        if (todoistToken.trim()) {
-          await Promise.all(
-            selectedIds.map((id) =>
-              fetch(
-                action === 'delete'
-                  ? `https://api.todoist.com/api/v1/tasks/${encodeURIComponent(id)}`
-                  : `https://api.todoist.com/api/v1/tasks/${encodeURIComponent(id)}/close`,
-                {
-                  method: action === 'delete' ? 'DELETE' : 'POST',
-                  headers: { Authorization: `Bearer ${todoistToken.trim()}` },
-                }
-              )
-            )
-          );
-        } else {
-          throw new Error('一括処理に失敗しました');
-        }
-      }
+      if (!res.ok) throw new Error('一括処理に失敗しました');
       await fetchTasks();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '処理エラー');
@@ -1373,12 +1170,14 @@ export default function App() {
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [content, setContent] = useState('');
-  const [image, setImage] = useState<string | null>(null);
+  const [images, setImages] = useState<DualImageItem[]>([]);
+  const [enableAiSpinout, setEnableAiSpinout] = useState(true);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
+  const [progressSteps, setProgressSteps] = useState<ProgressStepItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [showTableEditor, setShowTableEditor] = useState(false);
@@ -1621,12 +1420,17 @@ export default function App() {
     recognition.start();
   };
 
-  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onloadend = () => setImage(reader.result as string);
-    reader.readAsDataURL(file);
+  // 複数画像を同時選択し、Canvas APIで「高画質版」と「AI用軽量版」を一括生成
+  const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    const converted = await Promise.all(files.map((f) => createDualImagesFromFile(f)));
+    setImages((prev) => [...prev, ...converted]);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const removeImageItem = (id: string) => {
+    setImages((prev) => prev.filter((item) => item.id !== id));
   };
 
   const updateCell = (rIdx: number, cIdx: number, val: string) => {
@@ -1641,87 +1445,132 @@ export default function App() {
     if (tableRows[0].length > 1) setTableRows(tableRows.map((row) => row.slice(0, -1)));
   };
 
+  // スピンアウト実行される非同期AI解析（次のメモ入力を待たせない）
+  const runAiSpinout = async (
+    savedContent: string,
+    liteImages: string[],
+    csvPayload: string | null,
+    snapshotSettings: AppBrowserSettings
+  ) => {
+    setProgressSteps((prev) => [
+      ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+      { label: '🤖 AI解析', state: 'running', detail: '解析中...' },
+    ]);
+
+    try {
+      const aiRes = await fetch('/api/notes/analyze', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...buildApiHeaders(snapshotSettings),
+        },
+        body: JSON.stringify({
+          content: savedContent,
+          liteImages,
+          csvData: csvPayload,
+        }),
+      });
+
+      const aiData = await aiRes.json().catch(() => ({}));
+      const sec = ((aiData.totalMs || aiData.durationMs || 0) / 1000).toFixed(2);
+
+      if (aiData?.ok) {
+        const modeTag = String(aiData.mode || '').toUpperCase();
+        const todoTag = aiData.todosCount > 0 ? ` / ToDo${aiData.todosCount}件` : '';
+        setProgressSteps((prev) => [
+          ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+          { label: '🤖 AI解析', state: 'ok', detail: `${modeTag}${todoTag} (${sec}s)` },
+        ]);
+      } else if (aiData?.skipped) {
+        setProgressSteps((prev) => [
+          ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+          { label: '🤖 AI解析', state: 'skip', detail: 'キー未設定' },
+        ]);
+      } else {
+        setProgressSteps((prev) => [
+          ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+          { label: '🤖 AI停止', state: 'warn', detail: `${String(aiData?.error || '解析エラー').slice(0, 48)} (${sec}s)` },
+        ]);
+      }
+    } catch (err) {
+      setProgressSteps((prev) => [
+        ...prev.filter((s) => !s.label.startsWith('🤖 AI')),
+        { label: '🤖 AI停止', state: 'warn', detail: err instanceof Error ? err.message : '通信エラー' },
+      ]);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    let csvPayload = null;
+    let csvPayload: string | null = null;
     if (showTableEditor) {
       const filledRows = tableRows.filter((r) => r.some((c) => c.trim().length > 0));
       if (filledRows.length > 0) csvPayload = filledRows.map((r) => r.join(',')).join('\n');
     }
-    if (!content.trim() && !image && !csvPayload) return;
+    if (!content.trim() && images.length === 0 && !csvPayload) return;
 
-    const activeUrl = settings.syncUrl.trim();
-    const activeKey = settings.siteKey.trim() || DEFAULT_PRIVATE_KEY;
+    const snapshotSettings = { ...settings };
+    const activeUrl = snapshotSettings.syncUrl.trim();
+    const activeKey = snapshotSettings.siteKey.trim() || DEFAULT_PRIVATE_KEY;
     const savedContent = content.trim();
-    const savedImage = image;
+    const highResList = images.map((im) => im.highRes);
+    const liteList = images.map((im) => im.aiLite);
+    const shouldRunAi = enableAiSpinout;
 
     setLoading(true);
     setStatusBanner(null);
+    setProgressSteps([
+      { label: '💾 保存・送信', state: 'running', detail: '実行中...' },
+      shouldRunAi
+        ? { label: '🤖 AI解析', state: 'running', detail: '待機中' }
+        : { label: '🤖 AI解析', state: 'skip', detail: 'OFF(スキップ)' },
+    ]);
+
     try {
       const res = await fetch('/api/notes', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...buildApiHeaders(settings),
+          ...buildApiHeaders(snapshotSettings),
         },
-        body: JSON.stringify({ content: savedContent, image: savedImage, csvData: csvPayload }),
-      }).catch(() => null);
+        body: JSON.stringify({
+          content: savedContent,
+          images: highResList,
+          litePreview: liteList[0] || '',
+          csvData: csvPayload,
+        }),
+      });
 
-      const resData = res ? await res.json().catch(() => ({})) : {};
+      const resData = await res.json().catch(() => ({}));
 
-      // 1. Discord通常送信のブラウザ直接フォールバック
+      // サーバー経由でDiscord送信できなかった場合、ブラウザから高画質画像を直接Webhook送信
       let discordOk = !!resData?.discordSent;
-      if (!discordOk && settings.discordWebhookUrl.trim()) {
+      if (!discordOk && snapshotSettings.discordWebhookUrl.trim()) {
         try {
-          const timeStr = new Date().toLocaleTimeString('ja-JP', {
-            timeZone: 'Asia/Tokyo',
-            hour: '2-digit',
-            minute: '2-digit',
-          });
-          const icon = savedImage ? '📷' : csvPayload ? '📊' : '📝';
-          const title = savedContent ? savedContent.split('\n')[0].slice(0, 30) : '新規メモ';
-          const header = `${icon} **【${title}】** \`(${timeStr})\``;
-          const bodyMsg = savedContent ? `${header}\n${savedContent}` : header;
-
           const fd = new FormData();
+          const bodyMsg = savedContent
+            ? `📝 **【LogMemo】**\n${savedContent}`
+            : `📷 **【LogMemo 画像メモ (${highResList.length}枚)】**`;
           fd.append('content', bodyMsg);
-          if (savedImage && savedImage.startsWith('data:')) {
-            const imgBlob = await (await fetch(savedImage)).blob();
-            fd.append('files[0]', imgBlob, 'memo-image.png');
+          for (let i = 0; i < highResList.length; i++) {
+            const imgBlob = await (await fetch(highResList[i])).blob();
+            fd.append(`files[${i}]`, imgBlob, `memo-image-${i + 1}.jpg`);
           }
-          const directRes = await fetch(settings.discordWebhookUrl.trim(), { method: 'POST', body: fd });
+          const directRes = await fetch(snapshotSettings.discordWebhookUrl.trim(), { method: 'POST', body: fd });
           if (directRes.ok) discordOk = true;
         } catch {
           // ignore
         }
       }
 
-      // 2. Gemini AI 解析 ＆ Todoist登録 ＆ AI解析結果Embedのブラウザ直接フォールバック
-      let aiOk = !!resData?.aiAnalyzed;
-      let aiErrText = resData?.aiError || '';
-      if (!aiOk && settings.geminiApiKey.trim()) {
-        const clientAi = await runClientSideAiAndDiscord({
-          content: savedContent,
-          base64Image: savedImage,
-          csvData: csvPayload,
-          geminiApiKey: settings.geminiApiKey,
-          discordWebhookUrl: settings.discordWebhookUrl,
-          todoistToken: settings.todoistToken,
-        });
-        aiOk = clientAi.ok;
-        if (!clientAi.ok && clientAi.error) {
-          aiErrText = clientAi.error;
-        }
-      }
-
-      if (activeUrl && res && res.ok) {
-        await fetchNotes(settings);
+      if (activeUrl && res.ok) {
+        fetchNotes(snapshotSettings);
       } else {
         const nextList: Note[] = [
           {
             id: `local_${Date.now()}`,
-            content: savedContent || '（画像/表のみ）',
-            image_url: savedImage,
+            content: savedContent || (highResList.length > 0 ? `（写真 ${highResList.length}枚）` : '（表データ）'),
+            image_url: liteList[0] || null,
             csv_data: csvPayload,
             created_at: new Date().toISOString(),
           },
@@ -1735,22 +1584,26 @@ export default function App() {
         }
       }
 
-      const msgs: string[] = ['💾 メモを保存しました'];
-      if (discordOk) msgs.push('🚀 Discord送信OK');
-      else if (settings.discordWebhookUrl.trim()) msgs.push('⚠️ Discord送信失敗');
-      else msgs.push('ℹ️ Discord未設定');
+      const syncSec = ((resData?.syncMs || 0) / 1000).toFixed(2);
+      const discSec = ((resData?.discordMs || 0) / 1000).toFixed(2);
 
-      if (aiOk) msgs.push('🤖 AI解析＆返信完了');
-      else if (aiErrText) msgs.push(`⚠️ ${aiErrText}`);
-      else if (!settings.geminiApiKey.trim()) msgs.push('ℹ️ AIキー未設定');
+      setProgressSteps([
+        resData?.syncError
+          ? { label: '☁️ D1停止', state: 'warn', detail: `${resData.syncError} (${syncSec}s)` }
+          : { label: '💾 保存', state: 'ok', detail: `${syncSec}s` },
+        discordOk
+          ? { label: '🚀 Discord', state: 'ok', detail: `${highResList.length > 0 ? `${highResList.length}枚 ` : ''}${discSec}s` }
+          : snapshotSettings.discordWebhookUrl.trim()
+            ? { label: '🚀 Discord停止', state: 'warn', detail: `送信失敗 (${discSec}s)` }
+            : { label: '🚀 Discord', state: 'skip', detail: '未設定' },
+        shouldRunAi
+          ? { label: '🤖 AI解析', state: 'running', detail: '裏側で解析中...' }
+          : { label: '🤖 AI解析', state: 'skip', detail: 'OFF' },
+      ]);
 
-      setStatusBanner({
-        type: aiErrText || (!discordOk && settings.discordWebhookUrl.trim()) ? 'warn' : 'ok',
-        text: msgs.join(' ／ '),
-      });
-
+      // 保存完了後、AIを待たず即座に入力欄をクリアして次のメモ入力を可能にする
       setContent('');
-      setImage(null);
+      setImages([]);
       setShowTableEditor(false);
       setTableRows([
         ['項目', '内容・メモ', '備考'],
@@ -1758,12 +1611,20 @@ export default function App() {
         ['', '', ''],
       ]);
       if (fileInputRef.current) fileInputRef.current.value = '';
+      setLoading(false);
+
+      // AI処理はスピンアウトしてバックグラウンド実行
+      if (shouldRunAi) {
+        void runAiSpinout(savedContent, liteList, csvPayload, snapshotSettings);
+      }
     } catch (err: unknown) {
       setStatusBanner({
         type: 'warn',
         text: `⚠️ 保存エラー: ${err instanceof Error ? err.message : '通信に失敗しました'}`,
       });
-    } finally {
+      setProgressSteps([
+        { label: '❌ 保存停止', state: 'warn', detail: err instanceof Error ? err.message : '通信エラー' },
+      ]);
       setLoading(false);
     }
   };
@@ -1795,9 +1656,10 @@ export default function App() {
     <main className="max-w-2xl mx-auto px-4 py-6 min-h-screen text-gray-800 bg-white">
       {showCanvasEditor && (
         <InlineCanvasEditor
-          baseImage={image}
-          onSave={(dataUrl) => {
-            setImage(dataUrl);
+          baseImage={images[0]?.highRes || null}
+          onSave={async (dataUrl) => {
+            const dual = await createDualImagesFromDataUrl(dataUrl);
+            setImages((prev) => (prev.length > 0 ? [dual, ...prev.slice(1)] : [dual]));
             setShowCanvasEditor(false);
           }}
           onCancel={() => setShowCanvasEditor(false)}
@@ -1857,11 +1719,12 @@ export default function App() {
             </button>
           </div>
         )}
+
         <div className="relative">
           <textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="メモを入力...（AI解析でTodoist登録・予定抽出も自動実行）"
+            placeholder="メモを入力...（駐車場・KY・資材発注・日報・緊急連絡・レシート自動解析）"
             rows={3}
             className="w-full p-3 pr-11 rounded-xl border border-gray-100 bg-gray-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 resize-none text-sm placeholder:text-gray-400"
           />
@@ -1922,27 +1785,43 @@ export default function App() {
           </div>
         )}
 
-        {image && (
-          <div className="relative inline-block mt-2">
-            <img src={image} alt="プレビュー" className="h-20 w-auto rounded-lg border border-gray-200 object-cover" />
-            <button
-              type="button"
-              onClick={() => {
-                setImage(null);
-                if (fileInputRef.current) fileInputRef.current.value = '';
-              }}
-              className="absolute -top-1.5 -right-1.5 bg-gray-700 text-white rounded-full w-4 h-4 flex items-center justify-center text-[10px] hover:bg-black"
-            >
-              ✕
-            </button>
+        {/* 複数画像のサムネイルプレビュー（高画質Discord＋軽量AIの2サイズ準備済み） */}
+        {images.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {images.map((item, idx) => (
+              <div key={item.id} className="relative inline-block">
+                <img
+                  src={item.aiLite}
+                  alt={`添付${idx + 1}`}
+                  className="h-16 w-16 rounded-lg border border-gray-200 object-cover"
+                />
+                <span className="absolute bottom-0.5 left-0.5 bg-black/60 text-white text-[9px] px-1 rounded">
+                  #{idx + 1}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeImageItem(item.id)}
+                  className="absolute -top-1.5 -right-1.5 bg-gray-700 text-white rounded-full w-4 h-4 flex items-center justify-center text-[10px] hover:bg-black"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
           </div>
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <label className="cursor-pointer text-xs px-2.5 py-1.5 rounded-lg border bg-white text-gray-700 flex items-center gap-1 shadow-2xs hover:bg-gray-50">
-              <span>📷 写真</span>
-              <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
+              <span>📷 写真{images.length > 0 ? `(${images.length})` : ''}</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={handleImageChange}
+                className="hidden"
+              />
             </label>
             <button
               type="button"
@@ -1959,7 +1838,7 @@ export default function App() {
               }}
               className="text-xs px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 flex items-center gap-1 shadow-2xs"
             >
-              <span>✍️ {image ? '写真に書込' : '描画'}</span>
+              <span>✍️ {images.length > 0 ? '書込' : '描画'}</span>
             </button>
             <button
               type="button"
@@ -1970,17 +1849,65 @@ export default function App() {
                 showTableEditor ? 'border-blue-400 bg-blue-50 text-blue-700' : 'bg-white hover:bg-gray-50'
               }`}
             >
-              <span>📊 表入力</span>
+              <span>📊 表</span>
             </button>
           </div>
-          <button
-            type="submit"
-            disabled={loading || (!content.trim() && !image && !showTableEditor)}
-            className="px-4 py-1.5 text-sm font-semibold rounded-lg bg-[#537cf4] text-white hover:bg-[#436ce0] disabled:opacity-40 transition"
-          >
-            {loading ? '保存・AI解析中...' : 'メモ保存'}
-          </button>
+
+          <div className="flex items-center gap-1.5 ml-auto">
+            <button
+              type="button"
+              onClick={() => setEnableAiSpinout((v) => !v)}
+              title="急ぎで連続メモ・連写したい時はOFFで爆速保存のみ実行"
+              className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                enableAiSpinout
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                  : 'bg-gray-100 border-gray-200 text-gray-500'
+              }`}
+            >
+              {enableAiSpinout ? '🤖 AI:ON' : '⚡ AI:OFF'}
+            </button>
+            <button
+              type="submit"
+              disabled={loading || (!content.trim() && images.length === 0 && !showTableEditor)}
+              className="px-4 py-1.5 text-sm font-semibold rounded-lg bg-[#537cf4] text-white hover:bg-[#436ce0] disabled:opacity-40 transition"
+            >
+              {loading ? '送信中...' : 'メモ保存'}
+            </button>
+          </div>
         </div>
+
+        {/* 小さく表示される進捗・処理時間・停止箇所トラッカー */}
+        {progressSteps.length > 0 && (
+          <div className="pt-1.5 border-t border-gray-100 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-600">
+            {progressSteps.map((st, idx) => (
+              <React.Fragment key={st.label}>
+                {idx > 0 && <span className="text-gray-300">›</span>}
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono ${
+                    st.state === 'ok'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : st.state === 'warn'
+                        ? 'bg-rose-50 text-rose-700 font-bold'
+                        : st.state === 'running'
+                          ? 'bg-blue-50 text-blue-700 animate-pulse'
+                          : 'bg-gray-100 text-gray-400'
+                  }`}
+                >
+                  <span>{st.label}</span>
+                  {st.detail && <span>({st.detail})</span>}
+                </span>
+              </React.Fragment>
+            ))}
+            <button
+              type="button"
+              onClick={() => setProgressSteps([])}
+              className="ml-auto text-gray-300 hover:text-gray-500 px-1"
+              title="進捗表示を消す"
+            >
+              ✕
+            </button>
+          </div>
+        )}
       </form>
 
       <InlineTodoistPanel
@@ -2092,7 +2019,7 @@ export default function App() {
         )}
       </section>
 
-      {/* ブラウザ入力形式：APIキー ＆ プライベートID・現場ID 設定モーダル */}
+      {/* APIキー ＆ プライベートID・現場ID 設定モーダル */}
       {showSettingsModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3">
           <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
@@ -2180,7 +2107,7 @@ export default function App() {
 
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">
-                    🤖 Gemini API キー（Google AI Studio の「AIzaSy...」形式）
+                    🤖 Gemini API キー（AI解析・自動タスク＆予定抽出用）
                   </label>
                   <input
                     type={showSecrets ? 'text' : 'password'}
@@ -2189,9 +2116,6 @@ export default function App() {
                     placeholder="AIzaSy..."
                     className="w-full border border-gray-300 rounded-xl px-3 py-2 font-mono text-gray-800 bg-white"
                   />
-                  <p className="text-[10px] text-gray-500 mt-1">
-                    ※ Google AI Studio（aistudio.google.com）で発行した AIzaSy... から始まるキーを入力してください
-                  </p>
                 </div>
 
                 <div>
@@ -2282,8 +2206,9 @@ export default function App() {
                     <button
                       key={item.media_id}
                       type="button"
-                      onClick={() => {
-                        setImage(item.storage_url);
+                      onClick={async () => {
+                        const dual = await createDualImagesFromDataUrl(item.storage_url);
+                        setImages((prev) => [...prev, dual]);
                         setShowMamezuModal(false);
                       }}
                       className="border border-gray-200 hover:border-blue-500 rounded-xl p-2 bg-gray-50 text-left space-y-1.5"
