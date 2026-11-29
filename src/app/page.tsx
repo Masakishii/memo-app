@@ -1251,6 +1251,7 @@ export default function App() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [analyzedMap, setAnalyzedMap] = useState<Record<string, string>>({});
   const [analyzingNoteIds, setAnalyzingNoteIds] = useState<string[]>([]);
+  const [pushingStickyIds, setPushingStickyIds] = useState<string[]>([]);
   const [batchAnalyzing, setBatchAnalyzing] = useState(false);
 
   const [content, setContent] = useState('');
@@ -1734,7 +1735,7 @@ export default function App() {
         return sp;
       });
 
-      data.sites.forEach((s: { site_key?: string; site_name?: string }) => {
+      data.sites.forEach((s: { site_key?: string; site_name?: string; kouban_no?: string }) => {
         const key = String(s.site_key || '').trim();
         if (!key || key === COMMON_SITE_KEY || key === DEFAULT_PRIVATE_KEY) return;
 
@@ -1840,6 +1841,75 @@ export default function App() {
   const addTableCol = () => setTableRows(tableRows.map((row) => [...row, '']));
   const removeTableCol = () => {
     if (tableRows[0].length > 1) setTableRows(tableRows.map((row) => row.slice(0, -1)));
+  };
+
+  // 現場付箋ボード（POST /api/sticky/push）へワンタップ送信
+  const handlePushToStickyBoard = async (params: {
+    trackingId?: string;
+    content: string;
+    imageUrl?: string;
+    csvData?: string | null;
+  }) => {
+    const trackId = params.trackingId || 'draft_form';
+    if (pushingStickyIds.includes(trackId)) return;
+
+    const baseUrl = (settings.syncUrl.trim() || 'https://genba-sync.thanksadd.workers.dev').replace(/\/+$/, '');
+    const isPrivate =
+      currentSpace?.category === 'private' ||
+      settings.siteKey === DEFAULT_PRIVATE_KEY ||
+      settings.siteKey.toUpperCase() === 'PRIVATE';
+
+    const resolvedSiteKey = isPrivate ? 'PRIVATE' : settings.siteKey.trim();
+    // 表示名から工番（A2026-01等）を抽出、なければ siteKey を使用
+    const koubanMatch = settings.siteName.match(/([A-Z]\d{4}-[0-9A-Z]{2})/);
+    const resolvedKouban = isPrivate
+      ? 'PRIVATE'
+      : (koubanMatch ? koubanMatch[1] : resolvedSiteKey);
+
+    const bodyLines = [params.content.trim(), params.csvData ? `【表データ】\n${params.csvData}` : '']
+      .filter(Boolean)
+      .join('\n\n');
+
+    if (!bodyLines && !params.imageUrl) return;
+
+    const firstLine = (params.content.trim().split(/\r?\n/)[0] || 'LogMemo 現場メモ').slice(0, 28);
+
+    setPushingStickyIds((prev) => [...prev, trackId]);
+    try {
+      const res = await fetch(`${baseUrl}/api/sticky/push`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(resolvedSiteKey ? { 'X-Site-Key': resolvedSiteKey } : {}),
+        },
+        body: JSON.stringify({
+          site_key: resolvedSiteKey,
+          kouban_no: resolvedKouban,
+          boardId: isPrivate ? 'PRIVATE' : undefined,
+          source_app: 'logmemo',
+          title: firstLine,
+          body: bodyLines || '（画像メモ）',
+          media_url: params.imageUrl || '',
+          ref_id: params.trackingId || '',
+          priority: 'normal',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      setStatusBanner({
+        type: 'ok',
+        text: `📌 付箋ボード（${data.boardId || resolvedKouban}）へ付箋を起票しました！`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: 'warn',
+        text: `⚠️ 付箋ボードへの送信に失敗しました: ${err instanceof Error ? err.message : '通信エラー'}`,
+      });
+    } finally {
+      setPushingStickyIds((prev) => prev.filter((id) => id !== trackId));
+    }
   };
 
   const handleRetroAnalyzeNote = async (note: Note) => {
