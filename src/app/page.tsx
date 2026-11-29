@@ -2534,7 +2534,21 @@ export default function App() {
             >
               {enableAiSpinout ? '🤖 AI:ON' : '⚡ AI:OFF'}
             </button>
-            <button
+                        <button
+              type="button"
+              disabled={pushingStickyIds.includes('draft_form') || !isOnline || (!content.trim() && images.length === 0)}
+              onClick={() =>
+                handlePushToStickyBoard({
+                  trackingId: 'draft_form',
+                  content,
+                  imageUrl: images[0]?.aiLite || '',
+                })
+              }
+              title="入力中の内容をそのまま現場付箋ボードへタスク起票します"
+              className="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 disabled:opacity-40 transition"
+            >
+              {pushingStickyIds.includes('draft_form') ? '送信中...' : '📌 付箋へ送る'}
+            </button>            <button
               type="submit"
               disabled={loading || (!content.trim() && images.length === 0 && !showTableEditor)}
               className={`px-4 py-1.5 text-sm font-semibold rounded-lg text-white disabled:opacity-40 transition ${
@@ -2740,7 +2754,21 @@ export default function App() {
                         </span>
                       )}
 
-                      <button
+                                            <button
+                        type="button"
+                        onClick={() =>
+                          handlePushToStickyBoard({
+                            trackingId: note.id,
+                            content: note.content || '',
+                            imageUrl: noteImages[0] || '',
+                            csvData: note.csv_data || null,
+                          })
+                        }
+                        disabled={pushingStickyIds.includes(note.id) || !isOnline}
+                        className="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold disabled:opacity-50 transition"
+                      >
+                        {pushingStickyIds.includes(note.id) ? '⏳ 送信中...' : '📌 付箋へ送る'}
+                      </button>                      <button
                         type="button"
                         onClick={() => handleRetroAnalyzeNote(note)}
                         disabled={isAnalyzingThis || batchAnalyzing || !isOnline}
